@@ -1,0 +1,79 @@
+name: release
+
+# Publish a GitHub Release for the version in package.json when its tag exists
+# and no release has been created yet. Pushes without a matching tag are no-ops.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: '11'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Resolve version and tag
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./package.json').version")"
+          echo "tag=v${version}" >> "$GITHUB_OUTPUT"
+          if git rev-parse -q --verify "refs/tags/v${version}" >/dev/null; then
+            echo "tagged=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "tagged=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check for an existing release
+        id: check
+        if: steps.meta.outputs.tagged == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "${{ steps.meta.outputs.tag }}" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build and publish
+        if: steps.meta.outputs.tagged == 'true' && steps.check.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git checkout "refs/tags/${TAG}"
+          pnpm pack --pack-destination dist
+          cat > release-notes.md <<EOF
+          ## DSH 0.3.0 compatibility
+
+          - `engines.dsh` is now `^0.3.0-rc.1`.
+          - The fast-forward candidate probe uses `ctx.sessionData.create()` + `ctx.sessions.prepare(data, { mode: 'create' })`, the DSH 0.3 constructor contract.
+          - Event vocabulary updated to 0.3.0-rc.1 (`action-cards/decision`, `workspace-root/change`).
+          - Cross-format imports are probed before creation; logs the current build cannot read are skipped with a reason.
+
+          Install:
+
+          ```bash
+          dsh plugin --profile desktop add "https://github.com/jockerbear/dsh-workspace-migrate/releases/download/${TAG}/dsh-workspace-migrate-${TAG#v}.tgz"
+          ```
+          EOF
+          gh release create "$TAG" dist/*.tgz --title "dsh-workspace-migrate ${TAG#v}" --notes-file release-notes.md
