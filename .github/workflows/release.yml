@@ -52,6 +52,30 @@ jobs:
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Generate release notes
+        if: steps.meta.outputs.tagged == 'true'
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > release-notes.md <<'EOF'
+          ## DSH 0.3.0 compatibility
+
+          - `engines.dsh` is now `^0.3.0-rc.1`.
+          - The fast-forward candidate probe uses `ctx.sessionData.create()` + `ctx.sessions.prepare(data, { mode: 'create' })`, the DSH 0.3 constructor contract.
+          - Event vocabulary updated to 0.3.0-rc.1 (`action-cards/decision`, `workspace-root/change`).
+          - Cross-format imports are probed before creation; logs the current build cannot read are skipped with a reason.
+          EOF
+          {
+            echo ""
+            echo "Install:"
+            echo ""
+            echo '```bash'
+            echo "dsh plugin --profile desktop add \"https://github.com/jockerbear/dsh-workspace-migrate/releases/download/${TAG}/dsh-workspace-migrate-${TAG#v}.tgz\""
+            echo '```'
+          } >> release-notes.md
+
       - name: Build and publish
         if: steps.meta.outputs.tagged == 'true' && steps.check.outputs.exists == 'false'
         env:
@@ -62,18 +86,14 @@ jobs:
           set -euo pipefail
           git checkout "refs/tags/${TAG}"
           pnpm pack --pack-destination dist
-          cat > release-notes.md <<EOF
-          ## DSH 0.3.0 compatibility
-
-          - `engines.dsh` is now `^0.3.0-rc.1`.
-          - The fast-forward candidate probe uses `ctx.sessionData.create()` + `ctx.sessions.prepare(data, { mode: 'create' })`, the DSH 0.3 constructor contract.
-          - Event vocabulary updated to 0.3.0-rc.1 (`action-cards/decision`, `workspace-root/change`).
-          - Cross-format imports are probed before creation; logs the current build cannot read are skipped with a reason.
-
-          Install:
-
-          ```bash
-          dsh plugin --profile desktop add "https://github.com/jockerbear/dsh-workspace-migrate/releases/download/${TAG}/dsh-workspace-migrate-${TAG#v}.tgz"
-          ```
-          EOF
           gh release create "$TAG" dist/*.tgz --title "dsh-workspace-migrate ${TAG#v}" --notes-file release-notes.md
+
+      - name: Update existing release notes
+        if: steps.meta.outputs.tagged == 'true' && steps.check.outputs.exists == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release edit "$TAG" --notes-file release-notes.md
