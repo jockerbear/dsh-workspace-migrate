@@ -2,6 +2,15 @@
 
 All notable changes to this project. Versions follow SemVer (`0.x`).
 
+## 0.8.0 — 2026-12-13
+
+### Changed
+
+- **DSH 0.3.0 compatibility.** `engines.dsh` is now `^0.3.0-rc.1`; 0.7.0 (and earlier 0.7.x) remain the releases for DSH 0.2.x.
+- **Candidate-log validation follows the 0.3 constructor contract.** The fast-forward probe now creates throwaway `SessionData` through `ctx.sessionData.create()` and constructs it with `ctx.sessions.prepare(data, { mode: 'create' })`, replacing the removed `prepare(id, { seed, ... })` overload. The probe is never flushed, so the JSONL backend writes nothing.
+- **Event vocabulary updated to 0.3.0-rc.1**: `action-cards/decision` and `workspace-root/change` are now accepted when appending a tail.
+- **Cross-format imports are probed before creation.** When a bundle's session format differs from the local one, every session log is validated through the current DSH constructor first; a log the current build cannot read is skipped with an explicit reason instead of being written as an unreadable session. Same-format imports keep the original fast path.
+
 ## 0.7.0 — 2026-11-15
 
 ### Added

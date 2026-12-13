@@ -1696,12 +1696,13 @@ export function apply(ctx, config = {}) {
     return /AlreadyOwned|already owned|正在使用|被占用/i.test(text)
   }
 
-  // Event vocabulary of the running DSH build (0.2.2-rc.3). `append` only
+  // Event vocabulary of the running DSH build (0.3.0-rc.1). `append` only
   // checks the envelope and seq contiguity; the read path refuses an unknown
   // type unless the event is marked `ignorable`, so an append could otherwise
   // make an existing session unreadable. Unknown-but-ignorable events are the
   // documented forward-compatibility mechanism and stay allowed.
   const KNOWN_SESSION_EVENT_TYPES = new Set([
+    'action-cards/decision',
     'agent-preset/selected',
     'agent/inbox/spliced',
     'approval/asked',
@@ -1764,6 +1765,7 @@ export function apply(ctx, config = {}) {
     'user/message',
     'web/deepseek-search-llm-request',
     'working-directory/change',
+    'workspace-root/change',
     'workspace/changes',
   ])
 
@@ -1786,20 +1788,49 @@ export function apply(ctx, config = {}) {
    * K N O W N types too, so an allowlist alone cannot prove an append safe.
    * Returns an error message, or null when the log is constructible.
    */
-  function validateCandidateLog(local, tail) {
+  async function validateCandidateLog(header, events, inheritedEventCount) {
     const sessions = ctx.get('sessions')
     if (!sessions || typeof sessions.prepare !== 'function') return undefined
+    const sessionData = ctx.get('sessionData')
+    if (!sessionData || typeof sessionData.create !== 'function') {
+      // DSH <= 0.2.2: SessionStore.prepare(id, { seed, meta, ... }).
+      try {
+        const probeId = `session-probe-${randomUUID()}`
+        sessions.prepare(probeId, {
+          seed: events,
+          meta: { ...header, id: probeId },
+          inheritedEventCount: inheritedEventCount ?? 0,
+          eventState: 'detached',
+        })
+        return null
+      } catch (error) {
+        return error instanceof Error ? error.message : String(error)
+      }
+    }
+    // DSH 0.3+: SessionStore.prepare(data, { mode }) consumes SessionData.
+    // Create throwaway data through the public sessionData service. The shipped
+    // JSONL backend materializes lazily, so a probe closed without flush()
+    // leaves nothing on disk; an invalid log fails in create/prepare and stores
+    // nothing either.
+    let probe
     try {
       const probeId = `session-probe-${randomUUID()}`
-      sessions.prepare(probeId, {
-        seed: [...local.events, ...tail],
-        meta: { ...local.header, id: probeId },
-        inheritedEventCount: local.inheritedEventCount ?? 0,
-        eventState: 'detached',
-      })
+      probe = await sessionData.create(
+        { ...header, id: probeId },
+        { seed: events, inheritedEventCount: inheritedEventCount ?? 0 },
+      )
+      sessions.prepare(probe, { mode: 'create' })
       return null
     } catch (error) {
       return error instanceof Error ? error.message : String(error)
+    } finally {
+      if (probe) {
+        try {
+          await probe.close()
+        } catch {
+          /* the probe owns no durable state */
+        }
+      }
     }
   }
 
@@ -1872,7 +1903,7 @@ export function apply(ctx, config = {}) {
     // Constructing the candidate log with DSH's own Session validates every
     // event payload (the read path is stricter than the append path), so a
     // bundle cannot poison a readable session with a malformed known type.
-    const candidateError = validateCandidateLog(local, tail)
+    const candidateError = await validateCandidateLog(local.header, [...local.events, ...tail], local.inheritedEventCount ?? 0)
     if (candidateError !== null && candidateError !== undefined) {
       return { outcome: 'conflict', reason: `追加后无法通过 DSH 日志校验（${candidateError}），未改动本机` }
     }
@@ -2067,9 +2098,11 @@ export function apply(ctx, config = {}) {
 
     const snapshots = await ctx.sessionPersistence.list()
     const localVersion = pickFormatVersion(snapshots)
-    if (manifest.formatVersion && localVersion && localVersion < manifest.formatVersion) {
+    const bundleVersion = typeof manifest.formatVersion === 'number' ? manifest.formatVersion : null
+    const formatMismatch = bundleVersion !== null && typeof localVersion === 'number' && bundleVersion !== localVersion
+    if (formatMismatch) {
       report.warnings.push(
-        `迁移包来自更新的格式 v${manifest.formatVersion}，本机是 v${localVersion}；会话可能无法导入，建议两台机器使用同一版本的 DSH。`,
+        `迁移包会话格式 v${bundleVersion} 与本机 v${localVersion} 不同；每个会话会先经 DSH 构造器试校验，无法读取的会话跳过，建议两台机器使用同一版本的 DSH。`,
       )
     }
 
@@ -2183,10 +2216,7 @@ export function apply(ctx, config = {}) {
             pairs,
             options,
             willInstallAttachments,
-            formatMismatch:
-              typeof manifest.formatVersion === 'number' &&
-              typeof localVersion === 'number' &&
-              manifest.formatVersion !== localVersion,
+            formatMismatch,
           })
           if (decision.outcome === 'updated') {
             report.sessionsUpdated += 1
@@ -2251,6 +2281,21 @@ export function apply(ctx, config = {}) {
             }
           }
           report.rewritten += stats.count
+        }
+        // Cross-format bundles: DSH 0.3 refuses a log whose event payloads do
+        // not validate under the current Session constructor. Probe the exact
+        // candidate before creating anything, and skip the session on failure
+        // instead of writing a log the next read cannot interpret.
+        if (formatMismatch) {
+          const probeError = await validateCandidateLog(header, events, seeded ? inheritedCount : 0)
+          if (probeError !== null && probeError !== undefined) {
+            report.sessionsSkipped.push({
+              id,
+              reason: `迁移包日志格式 v${bundleVersion} 与本机 v${localVersion} 不一致，试校验未通过（${probeError}），已跳过会话`,
+            })
+            task.done += 1
+            continue
+          }
         }
         const handle = await ctx.sessionPersistence.create(
           header,

@@ -18,13 +18,15 @@
 
 ```bash
 # 桌面端（推荐：Release 预构建包）
-dsh plugin --profile desktop add "https://github.com/jockerbear/dsh-workspace-migrate/releases/download/v0.7.0/dsh-workspace-migrate-0.7.0.tgz"
+dsh plugin --profile desktop add "https://github.com/jockerbear/dsh-workspace-migrate/releases/download/v0.8.0/dsh-workspace-migrate-0.8.0.tgz"
 
 # 或从仓库源码装
 dsh plugin --profile desktop add github:jockerbear/dsh-workspace-migrate
 ```
 
 ⚠️ **不要用裸包名 `dsh-workspace-migrate`**：npm 上的同名包是上游 0.5.4（lij0000-arch），不是本仓库。
+
+> **版本对应**：`0.8.0` 支持 DSH **0.3.x（从 0.3.0-rc.1 起，`engines.dsh ^0.3.0-rc.1`）**。仍在 DSH 0.2.x 上的机器请装 [v0.7.0](https://github.com/jockerbear/dsh-workspace-migrate/releases/tag/v0.7.0)；两台机器建议使用同一 DSH 版本，跨版本导入时会逐会话试校验，读不动的会话会跳过并在报告里写明。
 
 不想用命令行：设置 → 插件 里安装，或在一个对话里让 agent 用 `plugin_manager` 装这个仓库。装完刷新页面，**设置 → 备份与迁移** 出现即可用。
 
@@ -83,7 +85,7 @@ dsh plugin --profile desktop add github:jockerbear/dsh-workspace-migrate
 - **占用跳过**：会话正在界面里使用（写入占用）→ 跳过，关掉会话后重导即可
 - **fork 会话**：按 DSH 原生结构（继承前缀 + `session/end-seed` 标记）导入，之后同样支持快进追加
 
-判断「同一条时间线」用 `header.createdAt` 与事件的 `seq/type/time`，不受导入时路径重写影响；因此换一个新根目录再导一次也不会误判。追加前做两层校验：事件类型必属本机 DSH 已知词汇（或带 `ignorable` 标记），并用 DSH 自己的 `Session` 构造器把「本机日志 + 尾部」试构造一次（不落库、不 announce），畸形载荷会被拒绝，避免把已有会话追加成读不出来的状态。追加的事件走公开的 `sessionPersistence` 写入通道，遵守 DSH 的单写者与连续 seq 约束。
+判断「同一条时间线」用 `header.createdAt` 与事件的 `seq/type/time`，不受导入时路径重写影响；因此换一个新根目录再导一次也不会误判。追加前做两层校验：事件类型必属本机 DSH 已知词汇（或带 `ignorable` 标记），再用 `ctx.sessionData` 建一份**不落库**的临时数据、经 `ctx.sessions.prepare(data, { mode: 'create' })` 把「本机日志 + 尾部」试构造一次，畸形载荷会被拒绝，避免把已有会话追加成读不出来的状态。追加的事件走公开的 `sessionPersistence` 写入通道，遵守 DSH 的单写者与连续 seq 约束。
 
 报告会给出「增量更新 N · 追加 M 事件 · 已最新 K」；**追加的事件无法用「撤销这次导入」回退**（撤销只删本次新建的会话/项目）。需要严格回退时，请在导入前备份 `~/.dsh/sessions`。
 
@@ -128,7 +130,7 @@ dsh plugin --profile desktop add github:jockerbear/dsh-workspace-migrate
 
 ## 限制
 
-- **日志格式有方向性**：旧版本导出的包可以被新版本导入（后端会自动迁移），反过来不行。两台机器的 DSH 版本差距越大，越建议先把旧机升级到同一版本再导出。
+- **日志格式有方向性**：同版本之间可完整导入；跨版本时每个会话会先用本机 DSH 构造器试校验，能读的照常导入，读不动的跳过并在报告里写明原因，不会写出读不出来的会话。建议两台机器使用同一 DSH 版本（0.3.0-rc.1+），差距越大越建议先升级旧机再导出。
 - **凭据不迁移**：`~/.dsh/.credentials.yaml` 不在包里，新电脑需要重新登录。
 - **插件不自动装**：`~/.dsh/profiles/*` 里的插件组合不会自动还原，需要在新电脑上重新装（插件源码随包带走的只有它自己）。
 - 导出目录不能落在被导出的项目里面；这种情况会跳过该项目的文件并给出提醒。
