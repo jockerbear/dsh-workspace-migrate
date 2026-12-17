@@ -2,6 +2,12 @@
 
 All notable changes to this project. Versions follow SemVer (`0.x`).
 
+## 0.8.1 — 2026-12-17
+
+### Fixed
+
+- **DSH 0.3 上插件接口全部 401（“需要先在 Harness 中登录”）.** 0.3 把请求准入移到了 WebServer 载体：插件路由用的是默认 `auth: required`，能走到 handler 的请求已经过 Host/Origin 与凭据校验。插件却在 handler 里又用 `connection.admit({ headers })` 自查；0.3 的 `ConnectionTrustRequest` 还需要 url/socket 等事实，缺了这些会把自己的合法请求判成 401。现在 0.3 路径（有 `admit` 且没有 `requestRejection`）直接信任载体已完成的准入；0.2 路径保持原行为。
+
 ## 0.8.0 — 2026-12-13
 
 ### Changed

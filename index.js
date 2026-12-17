@@ -2408,8 +2408,11 @@ export function apply(ctx, config = {}) {
    */
   /**
    * 身份认证。只认宿主的 `connection` 服务：
-   *   ctx.connection.requestRejection({ headers }) —— 宿主自带的 Host/Origin 围栏
-   *   + 浏览器签名凭据（login-token cookie）校验，被拒时返回 401/403。
+   *   - 0.2 宿主：`connection.requestRejection({ headers })` —— 宿主自带的
+   *     Host/Origin 围栏 + 浏览器签名凭据（login-token cookie）校验，被拒 401/403；
+   *   - 0.3 宿主：请求准入已经移到 WebServer 载体。注册路由用的是默认的
+   *     `auth: 'required'`，handler 只会在 Host/Origin 与凭据校验通过后才执行，
+   *     这里不能再拿只有 headers 的 ConnectionTrustRequest 重复 admit。
    * 没有这个服务就**直接拒绝**：Origin/Host 只是请求头，客户端可以随便写，
    * 不能当身份凭据用。迁移、回滚、清理这类会写盘的操作宁可不可用，也不可无认证。
    */
@@ -2421,9 +2424,16 @@ export function apply(ctx, config = {}) {
         const rejection = connection.requestRejection({ headers: req.headers })
         return rejection ? { status: rejection } : {}
       }
-      const admission = connection.admit({ headers: req.headers })
-      if (admission && admission.rejection) return { status: admission.rejection }
-      return {}
+      if (typeof connection.admit === 'function') {
+        // 0.3 moved admission into the WebServer carrier: our route is registered
+        // with the default `auth: required`, so the handler is only reached after
+        // Host/Origin and credential verification, with a live Peer. Re-checking
+        // with a partial ConnectionTrustRequest here rejects valid browser
+        // requests (0.3 needs url/socket facts we do not build), which made every
+        // plugin route answer 401 on 0.3.0-rc.1.
+        return {}
+      }
+      return { status: 503, reason: 'unavailable' }
     } catch {
       return { status: 401 }
     }
