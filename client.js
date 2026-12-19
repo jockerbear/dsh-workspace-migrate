@@ -99,6 +99,26 @@ window.__ModuleLoader__.load({
       empty: '没有数据',
       bytes: '大小',
       close: '关闭',
+      refreshList: '刷新列表',
+      reconnecting: '连接中断，正在重连…（任务仍在运行）',
+      startNetworkFailed: '无法连接服务，未能确认任务是否已启动，请稍后重试。',
+      networkLost: '连接中断，请稍后重试',
+      pickerUnavailable: '此环境不支持目录选择，请手动输入路径',
+      modelRoute: '把会话路由到本机默认模型（推荐）',
+      modelRouteHint: '导入后把会话的模型路由落到本机当前默认模型，续聊才不会因为旧机器的 provider 配置鉴权失败；取消勾选则原样保留旧路由。',
+      pluginSetup: '创建插件安装会话（只写命令、不执行安装）',
+      attachmentsReferenced: '只打包会话引用到的附件（推荐）',
+      attachmentsReferencedHint: '只带被引用的附件可大幅缩小迁移包，取消则整库全量打包（旧行为）。',
+      includePlugins: '包含插件清单（只记录，不执行安装）',
+      undoLast: '撤销上一次导入',
+      undoLastNone: '没有可撤销的导入记录',
+      undoLastRecord: '上次导入',
+      pluginManifest: '插件清单',
+      modelRoutesAdjusted: '会话已路由到本机模型',
+      developerHeaderSeqCleared: '清理悬空 headerSeq',
+      largeFilesRestored: '超大文件还原',
+      largeFilesMissing: '超大文件缺失',
+      pluginSetupDone: '插件安装会话已创建',
     }
     const EN = {
       title: 'Backup and Migration',
@@ -191,6 +211,26 @@ window.__ModuleLoader__.load({
       empty: 'Nothing here',
       bytes: 'Size',
       close: 'Close',
+      refreshList: 'Refresh list',
+      reconnecting: 'Connection lost, reconnecting… (the task is still running)',
+      startNetworkFailed: 'Cannot reach the service, and whether the task started is unknown. Try again later.',
+      networkLost: 'Connection interrupted, please try again later',
+      pickerUnavailable: 'Directory picking is unavailable here; type the path manually',
+      modelRoute: 'Route sessions to this machine’s default model (recommended)',
+      modelRouteHint: 'After import, session model routing lands on this machine’s current default model, so a resumed chat will not fail on the old machine’s provider credentials. Clear to keep the bundled routing as-is.',
+      pluginSetup: 'Create a plugin-installation session (writes commands only, never installs)',
+      attachmentsReferenced: 'Pack only attachments referenced by sessions (recommended)',
+      attachmentsReferencedHint: 'Only referenced attachments shrink the migration bundle a lot; clear to pack the whole attachment store (the old behavior).',
+      includePlugins: 'Include the plugin manifest (recorded only, never installed)',
+      undoLast: 'Undo the last import',
+      undoLastNone: 'No previous import to undo',
+      undoLastRecord: 'Last import',
+      pluginManifest: 'Plugin manifest',
+      modelRoutesAdjusted: 'Sessions routed to this machine’s model',
+      developerHeaderSeqCleared: 'Dangling headerSeq cleared',
+      largeFilesRestored: 'Large files restored',
+      largeFilesMissing: 'Large files missing',
+      pluginSetupDone: 'Plugin-installation session created',
     }
 
     const C = {
@@ -216,19 +256,22 @@ window.__ModuleLoader__.load({
         borderTop: '1px solid var(--dsw-alias-border-l1)',
       },
       rowText: { display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0, flex: 1 },
-      rowTitle: { fontSize: 13, color: 'var(--dsw-alias-label-primary)', overflow: 'hidden', textOverflow: 'ellipsis' },
+      rowTitle: {
+        fontSize: 13, color: 'var(--dsw-alias-label-primary)',
+        minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+      },
       mono: {
         fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
         fontSize: 11.5, color: 'var(--dsw-alias-label-secondary)',
-        overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+        minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
       },
       badge: {
         fontSize: 11, padding: '1px 7px', borderRadius: 999,
         border: '1px solid var(--dsw-alias-border-l1)', color: 'var(--dsw-alias-label-secondary)',
-        whiteSpace: 'nowrap',
+        whiteSpace: 'nowrap', flexShrink: 0,
       },
       input: {
-        width: '100%', boxSizing: 'border-box', padding: '7px 9px', fontSize: 12.5,
+        width: '100%', minWidth: 0, boxSizing: 'border-box', padding: '7px 9px', fontSize: 12.5,
         color: 'var(--dsw-alias-label-primary)', background: 'var(--dsw-alias-bg-base)',
         border: '1px solid var(--dsw-alias-border-l1)', borderRadius: 8, outline: 'none',
       },
@@ -236,6 +279,7 @@ window.__ModuleLoader__.load({
         appearance: 'none', border: '1px solid var(--dsw-alias-border-l1)', borderRadius: 8,
         background: 'var(--dsw-alias-bg-base)', color: 'var(--dsw-alias-label-primary)',
         padding: '7px 13px', fontSize: 12.5, cursor: 'pointer',
+        whiteSpace: 'nowrap', flexShrink: 0,
       },
       primary: {
         appearance: 'none',
@@ -244,6 +288,7 @@ window.__ModuleLoader__.load({
         background: 'color-mix(in srgb, var(--dsw-alias-brand-primary) 16%, var(--dsw-alias-bg-base))',
         color: 'var(--dsw-alias-brand-primary)',
         padding: '8px 16px', fontSize: 12.5, fontWeight: 600, cursor: 'pointer',
+        whiteSpace: 'nowrap', flexShrink: 0,
       },
       primaryOff: { opacity: 0.5, cursor: 'default' },
       label: { display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, color: 'var(--dsw-alias-label-primary)', cursor: 'pointer' },
@@ -297,16 +342,57 @@ window.__ModuleLoader__.load({
       return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
     }
 
-    async function request(path, options) {
-      const response = await fetch(API + path, options)
+    /** Tolerate count-or-array shapes in records whose server shape may evolve. */
+    function countOf(value) {
+      if (typeof value === 'number') return value
+      if (Array.isArray(value)) return value.length
+      return 0
+    }
+
+    /** A request-level failure: `interrupted` means the request never got an answer. */
+    class ApiError extends Error {
+      constructor(message, interrupted) {
+        super(message)
+        this.name = 'ApiError'
+        this.interrupted = Boolean(interrupted)
+      }
+    }
+
+    async function fetchJson(path, options) {
+      let response
+      try {
+        response = await fetch(API + path, options)
+      } catch (cause) {
+        const message = cause instanceof Error ? cause.message : String(cause)
+        throw new ApiError(message, true)
+      }
       let payload = null
       try {
         payload = await response.json()
       } catch {
         payload = null
       }
-      if (!response.ok) throw new Error((payload && payload.error) || `HTTP ${response.status}`)
+      if (!response.ok) {
+        // Only an explicit server answer is a business failure. A gateway-level
+        // outage is an interruption the caller may retry through — never proof
+        // that the task itself failed (the 0.8.6 lesson).
+        if (payload && payload.error) throw new ApiError(String(payload.error), false)
+        if (response.status >= 400 && response.status < 500) throw new ApiError(`HTTP ${response.status}`, false)
+        throw new ApiError(`HTTP ${response.status}`, true)
+      }
       return payload
+    }
+
+    async function request(path, options) {
+      try {
+        return await fetchJson(path, options)
+      } catch (cause) {
+        if (cause instanceof ApiError && cause.interrupted) {
+          // One automatic retry for a dropped request before surfacing it.
+          return await fetchJson(path, options)
+        }
+        throw cause
+      }
     }
 
     const api = {
@@ -317,6 +403,20 @@ window.__ModuleLoader__.load({
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify(body || {}),
         }),
+    }
+
+    /** Friendly text: interruptions read as connection loss, not as task failure. */
+    function errText(error, t) {
+      const message = error instanceof Error ? error.message : String(error)
+      if (error && error.interrupted) return `${t('networkLost')}: ${message}`
+      return message
+    }
+
+    function undoBodyFromResult(result) {
+      return {
+        workspaceIds: (result.workspaces || []).map((workspace) => workspace.id),
+        sessionIds: result.importedSessions || [],
+      }
     }
 
     function Checkbox(props) {
@@ -339,8 +439,11 @@ window.__ModuleLoader__.load({
     }
 
     function Progress(props) {
+      const t = props.t
       const task = props.task
-      if (!task) return null
+      const reconnecting = Boolean(props.reconnecting)
+      if (!task && !reconnecting) return null
+      if (!task) return h('div', { style: C.warn }, t('reconnecting'))
       const total = Number(task.total) || 0
       const done = Number(task.done) || 0
       const percent = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : task.phase === 'done' ? 100 : 8
@@ -353,6 +456,7 @@ window.__ModuleLoader__.load({
           { style: task.phase === 'failed' ? C.error : C.hint },
           task.phase === 'failed' ? task.error || task.message : task.message || '',
         ),
+        reconnecting ? h('div', { style: C.warn }, t('reconnecting')) : null,
       )
     }
 
@@ -375,7 +479,7 @@ window.__ModuleLoader__.load({
           result.mode === 'update' && result.sessionsUpdated > 0
             ? h('div', { style: C.hint }, `${t('updated')} ${result.sessionsUpdated} · ${t('eventsAppended')} ${result.eventsAdded}`)
             : null,
-          h('div', { style: C.mono }, result.path),
+          h('div', { style: C.mono, title: result.path }, result.path),
           (result.warnings || []).length > 0
             ? h(
                 'div',
@@ -396,6 +500,20 @@ window.__ModuleLoader__.load({
         result.sessionsUpdated > 0 ? h('div', { style: C.hint }, t('mergeNotUndoable')) : null,
         result.seeded > 0 ? h('div', { style: C.hint }, `${t('seeded')}: ${result.seeded}`) : null,
         result.rewritten > 0 ? h('div', { style: C.hint }, `${t('rewrittenPaths')}: ${result.rewritten}`) : null,
+        // Extended report counters: rendered only when the server carries them.
+        countOf(result.modelRoutesAdjusted) > 0
+          ? h('div', { style: C.hint }, `${t('modelRoutesAdjusted')}: ${countOf(result.modelRoutesAdjusted)}`)
+          : null,
+        countOf(result.developerHeaderSeqCleared) > 0
+          ? h('div', { style: C.hint }, `${t('developerHeaderSeqCleared')}: ${countOf(result.developerHeaderSeqCleared)}`)
+          : null,
+        countOf(result.largeFilesRestored) > 0
+          ? h('div', { style: C.hint }, `${t('largeFilesRestored')}: ${countOf(result.largeFilesRestored)}`)
+          : null,
+        countOf(result.largeFilesMissing) > 0
+          ? h('div', { style: C.warn }, `${t('largeFilesMissing')}: ${countOf(result.largeFilesMissing)}`)
+          : null,
+        result.pluginSetup ? h('div', { style: C.hint }, t('pluginSetupDone')) : null,
         result.missingAttachments > 0
           ? h('div', { style: C.warn }, `${t('missingAttachments')}: ${result.missingAttachments}`)
           : null,
@@ -412,7 +530,7 @@ window.__ModuleLoader__.load({
               'div',
               { style: { display: 'flex', flexDirection: 'column', gap: 3, maxHeight: 180, overflowY: 'auto' } },
               ...result.sessionsSkipped.map((item, index) =>
-                h('div', { key: index, style: C.hint }, `• ${item.id} — ${item.reason}`),
+                h('div', { key: index, style: C.hint, title: `${item.id} — ${item.reason}` }, `• ${item.id} — ${item.reason}`),
               ),
             )
           : null,
@@ -423,31 +541,53 @@ window.__ModuleLoader__.load({
       const [taskId, setTaskId] = useState(null)
       const [task, setTask] = useState(null)
       const [error, setError] = useState(null)
+      const [reconnecting, setReconnecting] = useState(false)
+      const [startInterrupted, setStartInterrupted] = useState(false)
 
       useEffect(() => {
         if (!taskId) return undefined
         let stopped = false
         let timer = null
+        let attempts = 0
+        const schedule = (fn, delay) => {
+          timer = setTimeout(fn, delay)
+        }
         const tick = async () => {
+          let value
           try {
-            const value = await api.get(`/task?id=${encodeURIComponent(taskId)}`)
+            value = await api.get(`/task?id=${encodeURIComponent(taskId)}`)
+          } catch (cause) {
             if (stopped) return
-            if (value && value.error) {
-              setError(value.error)
-              setTask({ phase: 'failed', error: value.error, message: value.error, done: 0, total: 0 })
+            if (cause && cause.interrupted) {
+              // A dropped poll says nothing about the task, which keeps running
+              // server-side. Keep the last progress on screen and retry with
+              // exponential backoff: 0.6s doubling to a 5s cap.
+              attempts += 1
+              setReconnecting(true)
+              schedule(tick, Math.min(5000, 600 * Math.pow(2, Math.min(attempts - 1, 4))))
               return
             }
-            setTask(value)
-            if (value.phase === 'running') timer = setTimeout(tick, 450)
-          } catch (cause) {
-            if (!stopped) {
-              const message = cause instanceof Error ? cause.message : String(cause)
-              setError(message)
-              setTask({ phase: 'failed', error: message, message, done: 0, total: 0 })
-            }
+            const message = cause instanceof Error ? cause.message : String(cause)
+            setError(message)
+            setReconnecting(false)
+            setTask({ phase: 'failed', error: message, message, done: 0, total: 0 })
+            return
           }
+          if (stopped) return
+          attempts = 0
+          setReconnecting(false)
+          if (value && value.error) {
+            setError(value.error)
+            setTask({ phase: 'failed', error: value.error, message: value.error, done: 0, total: 0 })
+            return
+          }
+          if (value) setTask(value)
+          const phase = value && value.phase
+          // Only an explicit terminal phase stops the poll; anything else keeps
+          // watching instead of silently abandoning a live task.
+          if (phase !== 'done' && phase !== 'failed') schedule(tick, 450)
         }
-        timer = setTimeout(tick, 250)
+        schedule(tick, 250)
         return () => {
           stopped = true
           if (timer) clearTimeout(timer)
@@ -456,30 +596,44 @@ window.__ModuleLoader__.load({
 
       const run = useCallback(async (kind, body) => {
         setError(null)
+        setReconnecting(false)
+        setStartInterrupted(false)
         setTask({ phase: 'running', message: t(kind === 'export' ? 'exportRunning' : 'importRunning'), done: 0, total: 0 })
         try {
           const started = await api.post(`/${kind}`, body)
+          if (!started || !started.taskId) {
+            throw new Error('server did not return a task id')
+          }
           setTaskId(started.taskId)
         } catch (cause) {
           const message = cause instanceof Error ? cause.message : String(cause)
+          if (cause && cause.interrupted) {
+            // The start request may or may not have reached the server — that is
+            // a connection interruption, not a task failure.
+            setTask(null)
+            setStartInterrupted(true)
+            return
+          }
           setError(message)
           setTask({ phase: 'failed', error: message, message, done: 0, total: 0 })
         }
       }, [t])
 
-      return { task, error, run }
+      return { task, error, reconnecting, startInterrupted, run }
     }
 
     function ExportPane(props) {
-      const { t, inventory, reload, ctx } = props
+      const { t, inventory, reload, pickDirectory } = props
       const [selected, setSelected] = useState(null)
       const [includeFiles, setIncludeFiles] = useState(true)
       const [includeAttachments, setIncludeAttachments] = useState(true)
+      const [includePlugins, setIncludePlugins] = useState(false)
+      const [attachmentsReferenced, setAttachmentsReferenced] = useState(true)
       const [pack, setPack] = useState(true)
       const [outDir, setOutDir] = useState('')
       const [updateTarget, setUpdateTarget] = useState('')
       const [cleanupNote, setCleanupNote] = useState(null)
-      const { task, run } = usePolling(t)
+      const { task, reconnecting, startInterrupted, run } = usePolling(t)
 
       const workspaces = inventory ? inventory.workspaces : []
       const bundles = inventory && inventory.bundles ? inventory.bundles : []
@@ -501,15 +655,12 @@ window.__ModuleLoader__.load({
       }, [inventory])
 
       const chooseOutDir = async () => {
-        try {
-          const result = await ctx.remote.directoryPicker.pick()
-          if (!result || !result.ok) {
-            throw new Error(result && result.error && result.error.message ? result.error.message : 'directory picker failed')
-          }
-          if (result.value) setOutDir(result.value)
-        } catch (error) {
-          setCleanupNote(error instanceof Error ? error.message : String(error))
+        const picked = await pickDirectory()
+        if (picked.ok) {
+          if (picked.value) setOutDir(picked.value)
+          return
         }
+        setCleanupNote(picked.unavailable ? t('pickerUnavailable') : errText(picked.error, t))
       }
 
       const toggle = (id) => {
@@ -526,11 +677,12 @@ window.__ModuleLoader__.load({
           setCleanupNote(`${t('cleaned')} ${removed}`)
           reload()
         } catch (error) {
-          setCleanupNote(error instanceof Error ? error.message : String(error))
+          setCleanupNote(errText(error, t))
         }
       }
 
       const running = task && task.phase === 'running'
+      const attachmentsMode = attachmentsReferenced ? 'referenced' : 'all'
 
       return h(
         'div',
@@ -565,7 +717,7 @@ window.__ModuleLoader__.load({
                     h(
                       'div',
                       { style: C.rowText },
-                      h('div', { style: C.rowTitle }, workspace.title),
+                      h('div', { style: C.rowTitle, title: workspace.title }, workspace.title),
                       h('div', { style: C.mono, title: workspace.path }, workspace.path),
                     ),
                     h('span', { style: C.badge }, `${workspace.sessionIds.length} ${t('sessionCount')}`),
@@ -579,6 +731,9 @@ window.__ModuleLoader__.load({
           h('label', { style: C.label }, h(Checkbox, { checked: includeFiles, onChange: setIncludeFiles }), t('files')),
           h('div', { style: C.hint }, t('filesHint')),
           h('label', { style: C.label }, h(Checkbox, { checked: includeAttachments, onChange: setIncludeAttachments }), t('attachments')),
+          h('label', { style: C.label }, h(Checkbox, { checked: attachmentsReferenced, onChange: setAttachmentsReferenced }), t('attachmentsReferenced')),
+          h('div', { style: C.hint }, t('attachmentsReferencedHint')),
+          h('label', { style: C.label }, h(Checkbox, { checked: includePlugins, onChange: setIncludePlugins }), t('includePlugins')),
           h('label', { style: C.label }, h(Checkbox, { checked: pack, onChange: setPack }), t('pack')),
           h('div', { style: C.hint }, t('packHint')),
           h('div', { style: { display: 'flex', flexDirection: 'column', gap: 5 } },
@@ -610,6 +765,8 @@ window.__ModuleLoader__.load({
                     workspaceIds: [...active],
                     includeFiles,
                     includeAttachments,
+                    includePlugins,
+                    attachmentsMode,
                     pack,
                     outDir: outDir.trim() || null,
                   }),
@@ -662,6 +819,8 @@ window.__ModuleLoader__.load({
                           bundlePath: updateTarget,
                           includeFiles,
                           includeAttachments,
+                          includePlugins,
+                          attachmentsMode,
                         }),
                     },
                     t('updateNow'),
@@ -676,17 +835,18 @@ window.__ModuleLoader__.load({
                 }),
               )
             : null,
-          h(Progress, { task }),
+          h(Progress, { t, task, reconnecting }),
+          startInterrupted ? h('div', { style: C.warn }, t('startNetworkFailed')) : null,
           h(TaskResult, { t, task, kind: 'export' }),
         ),
         task && task.phase === 'done' && task.result
-          ? h('button', { style: C.button, onClick: reload }, '刷新列表')
+          ? h('button', { style: C.button, onClick: reload }, t('refreshList'))
           : null,
       )
     }
 
     function ImportPane(props) {
-      const { t, inventory, reload, ctx } = props
+      const { t, inventory, reload, pickDirectory, lastImport, reloadLast } = props
       const bundles = inventory ? inventory.bundles : []
       const [bundlePath, setBundlePath] = useState('')
       const [preview, setPreview] = useState(null)
@@ -697,6 +857,8 @@ window.__ModuleLoader__.load({
       const [rootDir, setRootDir] = useState('')
       const [rewritePaths, setRewritePaths] = useState(true)
       const [mergeExisting, setMergeExisting] = useState(true)
+      const [modelRouteLocal, setModelRouteLocal] = useState(true)
+      const [pluginSetup, setPluginSetup] = useState(false)
       const [check, setCheck] = useState(null)
       const [checking, setChecking] = useState(false)
       const [loadError, setLoadError] = useState(null)
@@ -706,37 +868,38 @@ window.__ModuleLoader__.load({
       const [uploading, setUploading] = useState(false)
       const fileInput = useRef(null)
       const prefsApplied = useRef(false)
-      const { task, run } = usePolling(t)
+      const { task, reconnecting, startInterrupted, run } = usePolling(t)
       const running = task && task.phase === 'running'
 
-      const pickDirectory = async () => {
-        try {
-          const result = await ctx.remote.directoryPicker.pick()
-          if (!result || !result.ok) {
-            throw new Error(result && result.error && result.error.message ? result.error.message : 'directory picker failed')
-          }
-          return result.value || null
-        } catch (error) {
-          setLoadError(error instanceof Error ? error.message : String(error))
+      const pickDir = async () => {
+        const picked = await pickDirectory()
+        if (!picked.ok) {
+          setLoadError(picked.unavailable ? t('pickerUnavailable') : errText(picked.error, t))
           return null
         }
+        return picked.value || null
       }
 
-      const undo = async (result) => {
+      const undo = async (payload) => {
         if (!window.confirm(t('undoConfirm'))) return
         try {
-          const report = await api.post('/rollback', {
-            workspaceIds: (result.workspaces || []).map((workspace) => workspace.id),
-            sessionIds: result.importedSessions || [],
-          })
+          const report = await api.post('/rollback', payload)
           const entries = [...(report.workspaces || []), ...(report.sessions || [])]
           const removed = entries.filter((entry) => entry.removed).length
           const refused = entries.filter((entry) => entry.refused).length
           setUndoNote(`${t('undone')} ${removed}${refused > 0 ? ` · ${t('refused')} ${refused}` : ''}`)
           reload()
+          if (reloadLast) reloadLast()
         } catch (error) {
-          setLoadError(error instanceof Error ? error.message : String(error))
+          setLoadError(errText(error, t))
         }
+      }
+
+      const undoLast = async () => {
+        // Prefer this process's own import report (precise ids); fall back to
+        // the durable record so the undo survives a restart.
+        const current = task && task.phase === 'done' && task.result ? undoBodyFromResult(task.result) : null
+        await undo(current || { last: true })
       }
 
       useEffect(() => {
@@ -749,6 +912,17 @@ window.__ModuleLoader__.load({
         if (remembered.lastBundlePath) setBundlePath(remembered.lastBundlePath)
         else if (bundles.length > 0) setBundlePath(bundles[0].path)
       }, [inventory, bundles])
+
+      useEffect(() => {
+        // A finished import creates a new durable undo record.
+        if (task && task.phase === 'done' && reloadLast) reloadLast()
+      }, [task, reloadLast])
+
+      useEffect(() => {
+        // The undo button lives in this pane: refresh its durable record every
+        // time the pane mounts, not only when the settings section mounts.
+        if (reloadLast) reloadLast()
+      }, [])
 
       const posixTarget = Boolean(
         preview && (preview.workspaces || []).some((workspace) => String(workspace.path || '').startsWith('/')),
@@ -785,7 +959,7 @@ window.__ModuleLoader__.load({
         try {
           setCheck(await api.get(`/check?path=${encodeURIComponent(bundlePath)}`))
         } catch (error) {
-          setLoadError(error instanceof Error ? error.message : String(error))
+          setLoadError(errText(error, t))
         } finally {
           setChecking(false)
         }
@@ -804,7 +978,7 @@ window.__ModuleLoader__.load({
           // (or typed/picked now) is that decision, the bundle's own path never.
           setRemap(deriveRemap(rootDir, value))
         } catch (error) {
-          setLoadError(error instanceof Error ? error.message : String(error))
+          setLoadError(errText(error, t))
         }
       }
 
@@ -831,7 +1005,7 @@ window.__ModuleLoader__.load({
           setBundlePath(payload.path)
           await load(payload.path)
         } catch (error) {
-          setLoadError(error instanceof Error ? error.message : String(error))
+          setLoadError(errText(error, t))
         } finally {
           setUploading(false)
         }
@@ -846,8 +1020,8 @@ window.__ModuleLoader__.load({
           h('div', { style: C.cardTitle }, t('bundlePath')),
           h(
             'div',
-            { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
-            h('span', { style: { ...C.mono, flex: 1, minWidth: 180 } }, bundlePath || t('bundleNotChosen')),
+            { style: { display: 'flex', gap: 8, alignItems: 'center' } },
+            h('span', { style: { ...C.mono, flex: 1, minWidth: 180 }, title: bundlePath || undefined }, bundlePath || t('bundleNotChosen')),
             h(
               'button',
               {
@@ -877,7 +1051,7 @@ window.__ModuleLoader__.load({
             : null,
           h(
             'div',
-            { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
+            { style: { display: 'flex', gap: 8, alignItems: 'center' } },
             h(
               'button',
               {
@@ -907,6 +1081,35 @@ window.__ModuleLoader__.load({
             : null,
           loadError ? h('div', { style: C.error }, loadError) : null,
         ),
+        h(
+          'div',
+          { style: C.card },
+          h('div', { style: C.cardTitle }, t('undoLastRecord')),
+          lastImport && lastImport.hasRecord
+            ? h(
+                'div',
+                { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
+                h(
+                  'div',
+                  { style: C.hint },
+                  `${fmtTime(lastImport.createdAt)} · ${countOf(lastImport.sessions)} ${t('sessions')} · ${countOf(lastImport.workspaces)} ${t('projects')}`,
+                ),
+                lastImport.bundle
+                  ? h('div', { style: C.mono, title: String(lastImport.bundle) }, String(lastImport.bundle))
+                  : null,
+              )
+            : h('div', { style: C.hint }, t('undoLastNone')),
+          h(
+            'button',
+            {
+              style: lastImport && lastImport.hasRecord ? C.button : { ...C.button, ...C.primaryOff },
+              disabled: !(lastImport && lastImport.hasRecord),
+              onClick: undoLast,
+            },
+            t('undoLast'),
+          ),
+          undoNote ? h('span', { style: C.ok }, undoNote) : null,
+        ),
         preview
           ? h(
               'div',
@@ -917,6 +1120,20 @@ window.__ModuleLoader__.load({
               h(Kv, { label: t('formatVersion'), value: preview.formatVersion ? `v${preview.formatVersion}` : '—' }),
               h(Kv, { label: t('sessions'), value: String(preview.sessions) }),
               h(Kv, { label: t('bytes'), value: fmtBytes(preview.bytes || 0) }),
+              Array.isArray(preview.plugins) && preview.plugins.length > 0
+                ? h(
+                    'div',
+                    { style: { display: 'flex', flexDirection: 'column', gap: 3 } },
+                    h('div', { style: C.cardTitle }, t('pluginManifest')),
+                    ...preview.plugins.map((plugin, index) =>
+                      h(
+                        'div',
+                        { key: `${plugin.name || index}`, style: C.hint },
+                        `${plugin.name || '—'}${plugin.version || plugin.spec ? ` · ${plugin.version || plugin.spec}` : ''}`,
+                      ),
+                    ),
+                  )
+                : null,
             )
           : null,
         preview && (preview.workspaces || []).length > 0
@@ -944,7 +1161,7 @@ window.__ModuleLoader__.load({
                     {
                       style: C.button,
                       onClick: async () => {
-                        const dir = await pickDirectory()
+                        const dir = await pickDir()
                         if (dir) applyRoot(dir)
                       },
                     },
@@ -960,10 +1177,10 @@ window.__ModuleLoader__.load({
                   h(
                     'div',
                     { style: { display: 'flex', justifyContent: 'space-between', gap: 8 } },
-                    h('span', { style: C.rowTitle }, workspace.title),
+                    h('span', { style: C.rowTitle, title: workspace.title }, workspace.title),
                     h('span', { style: C.badge }, `${workspace.sessions} ${t('sessionCount')} · ${fmtBytes(workspace.bytes || 0)}`),
                   ),
-                  h('div', { style: C.mono }, `${t('from')}: ${workspace.path}`),
+                  h('div', { style: C.mono, title: `${t('from')}: ${workspace.path}` }, `${t('from')}: ${workspace.path}`),
                   h(
                     'div',
                     { style: { display: 'flex', gap: 8 } },
@@ -979,7 +1196,7 @@ window.__ModuleLoader__.load({
                       {
                         style: C.button,
                         onClick: async () => {
-                          const dir = await pickDirectory()
+                          const dir = await pickDir()
                           if (dir) setRemap({ ...remap, [workspace.path]: dir })
                         },
                       },
@@ -1003,6 +1220,11 @@ window.__ModuleLoader__.load({
               h('div', { style: C.hint }, t('rewritePathsHint')),
               h('label', { style: C.label }, h(Checkbox, { checked: mergeExisting, onChange: setMergeExisting }), t('mergeExisting')),
               h('div', { style: C.hint }, t('mergeExistingHint')),
+              h('label', { style: C.label }, h(Checkbox, { checked: modelRouteLocal, onChange: setModelRouteLocal }), t('modelRoute')),
+              h('div', { style: C.hint }, t('modelRouteHint')),
+              Array.isArray(preview.plugins) && preview.plugins.length > 0
+                ? h('label', { style: C.label }, h(Checkbox, { checked: pluginSetup, onChange: setPluginSetup }), t('pluginSetup'))
+                : null,
               h(
                 'button',
                 {
@@ -1017,23 +1239,26 @@ window.__ModuleLoader__.load({
                     includeFiles,
                     includeAttachments,
                     overwriteFiles,
+                    modelRoute: modelRouteLocal ? 'local' : 'keep',
+                    pluginSetup: pluginSetup ? true : false,
                   }),
                 },
                 running ? t('importRunning') : t('startImport'),
               ),
-              h(Progress, { task }),
+              h(Progress, { t, task, reconnecting }),
+              startInterrupted ? h('div', { style: C.warn }, t('startNetworkFailed')) : null,
               h(TaskResult, { t, task, kind: 'import' }),
               task && task.phase === 'done'
                 ? h(
                     'div',
                     { style: { display: 'flex', alignItems: 'center', gap: 8 } },
-                    h('button', { style: C.button, onClick: reload }, '刷新列表'),
+                    h('button', { style: C.button, onClick: reload }, t('refreshList')),
                     // Project creation failures already skip the workspace, but
                     // their sessions can still have been imported; offer undo
                     // whenever this run created either kind of record.
                     (task.result.workspaces || []).length > 0 ||
                     (task.result.importedSessions || []).length > 0
-                      ? h('button', { style: C.button, onClick: () => undo(task.result) }, t('undo'))
+                      ? h('button', { style: C.button, onClick: () => undo(undoBodyFromResult(task.result)) }, t('undo'))
                       : null,
                     undoNote ? h('span', { style: C.ok }, undoNote) : null,
                   )
@@ -1074,7 +1299,7 @@ window.__ModuleLoader__.load({
                     {
                       style: C.button,
                       onClick: async () => {
-                        const dir = await pickDirectory()
+                        const dir = await pickDir()
                         if (dir) {
                           setBundleDialog(false)
                           setBundlePath(dir)
@@ -1103,6 +1328,7 @@ window.__ModuleLoader__.load({
                             {
                               key: bundle.path,
                               style: { ...C.modalButton, fontFamily: 'ui-monospace, monospace', fontSize: 11.5 },
+                              title: bundle.path,
                               onClick: () => {
                                 setBundleDialog(false)
                                 setBundlePath(bundle.path)
@@ -1135,9 +1361,10 @@ window.__ModuleLoader__.load({
 
     function MigrateSection(props) {
       const t = props.t
-      const ctx = props.ctx
+      const pickDirectory = props.pickDirectory
       const [tab, setTab] = useState('export')
       const [inventory, setInventory] = useState(null)
+      const [lastImport, setLastImport] = useState(null)
       const [loadError, setLoadError] = useState(null)
 
       const load = useCallback(async () => {
@@ -1146,9 +1373,17 @@ window.__ModuleLoader__.load({
           setInventory(value)
           setLoadError(null)
         } catch (error) {
-          setLoadError(error instanceof Error ? error.message : String(error))
+          setLoadError(errText(error, t))
         }
-      }, [])
+        // Durable undo record (survives restarts). A missing endpoint or record
+        // only leaves the undo button disabled — never a page-level error.
+        try {
+          const record = await api.get('/last-import')
+          setLastImport(record && record.hasRecord ? record : null)
+        } catch {
+          setLastImport(null)
+        }
+      }, [t])
 
       useEffect(() => {
         load()
@@ -1167,36 +1402,124 @@ window.__ModuleLoader__.load({
           h('button', { style: { ...C.tab, ...(tab === 'import' ? C.tabActive : {}) }, onClick: () => setTab('import') }, t('tabImport')),
         ),
         tab === 'export'
-          ? h(ExportPane, { t, inventory, reload: load, ctx })
-          : h(ImportPane, { t, inventory, reload: load, ctx }),
+          ? h(ExportPane, { t, inventory, reload: load, pickDirectory })
+          : h(ImportPane, { t, inventory, reload: load, pickDirectory, lastImport, reloadLast: load }),
       )
     }
 
+    /** Stable snapshot for useSyncExternalStore when the locale seat is absent. */
+    const LOCALE_SNAPSHOT = Object.freeze({ revision: 0 })
+
+    function pickFallbackLocale() {
+      try {
+        const lang = String((typeof navigator !== 'undefined' && navigator.language) || '')
+        return lang.toLowerCase().startsWith('zh') ? 'zh' : 'en'
+      } catch {
+        return 'en'
+      }
+    }
+
+    /** Optional directory-picking chain: remote seat first, catalogued seat after. */
+    function createPickDirectory(ctx) {
+      const remotePicker = () => {
+        try {
+          const direct = ctx.get('remote.directoryPicker')
+          if (direct && typeof direct.pick === 'function') return direct
+          const remote = ctx.get('remote')
+          const nested = remote && remote.directoryPicker
+          if (nested && typeof nested.pick === 'function') return nested
+        } catch {
+          /* optional seat — fall through */
+        }
+        return null
+      }
+      return async () => {
+        try {
+          const picker = remotePicker()
+          if (picker) {
+            const result = await picker.pick()
+            if (result && result.ok) return { ok: true, value: result.value || null }
+            const message = result && result.error && result.error.message ? result.error.message : 'directory picker failed'
+            return { ok: false, error: new Error(message) }
+          }
+          // Catalogued fallback when the remote seat is absent.
+          const uiWorkspace = ctx.get('uiWorkspace')
+          if (uiWorkspace && typeof uiWorkspace.pickDirectory === 'function') {
+            const value = await uiWorkspace.pickDirectory()
+            return { ok: true, value: value || null }
+          }
+          return { ok: false, unavailable: true }
+        } catch (cause) {
+          return { ok: false, error: cause instanceof Error ? cause : new Error(String(cause)) }
+        }
+      }
+    }
+
     return {
-      inject: ['slots', 'locale', 'remote', 'remote.directoryPicker'],
+      inject: ['slots'],
       apply(ctx) {
         const dicts = { zh: ZH, en: EN }
-        const locale = ctx.get('locale')
-        ctx.effect(() => ctx.locale.register(NS, 'zh', dicts.zh))
-        ctx.effect(() => ctx.locale.register(NS, 'en', dicts.en))
-        const translate = ctx.locale.bind(NS)
-        const t = (key) => {
-          try {
-            return translate(key) || key
-          } catch {
-            return key
+        // Optional seats are read through ctx.get with undefined checks, so a
+        // missing capability degrades one feature instead of failing the page
+        // (the 0.8.3 lesson: bare access to an undeclared ctx member throws).
+        let locale = null
+        try {
+          const found = ctx.get('locale')
+          if (found && (typeof found.register === 'function' || typeof found.bind === 'function')) locale = found
+        } catch {
+          locale = null
+        }
+        if (locale && typeof locale.register === 'function') {
+          for (const id of ['zh', 'en']) {
+            try {
+              ctx.effect(() => locale.register(NS, id, dicts[id]))
+            } catch {
+              /* duplicate registration keeps the first occupant */
+            }
           }
         }
+        let translate = null
+        if (locale && typeof locale.bind === 'function') {
+          try {
+            translate = locale.bind(NS)
+          } catch {
+            translate = null
+          }
+        }
+        const fallbackDict = dicts[pickFallbackLocale()] || dicts.en
+        const t = (key) => {
+          if (translate) {
+            try {
+              const text = translate(key)
+              if (text && text !== key) return text
+            } catch {
+              /* fall through to the built-in dictionary */
+            }
+          }
+          return Object.prototype.hasOwnProperty.call(fallbackDict, key) ? fallbackDict[key] : key
+        }
+
+        const pickDirectory = createPickDirectory(ctx)
 
         function Section() {
-          if (locale && locale.subscribe) {
-            React.useSyncExternalStore(
-              (callback) => ctx.locale.subscribe(callback),
-              () => ctx.locale.getSnapshot(),
-              () => ctx.locale.getSnapshot(),
-            )
-          }
-          return h(MigrateSection, { t, ctx })
+          const subscribe = useCallback((onChange) => {
+            if (!locale || typeof locale.subscribe !== 'function') return () => {}
+            try {
+              return locale.subscribe(onChange) || (() => {})
+            } catch {
+              return () => {}
+            }
+          }, [])
+          const getSnapshot = useCallback(() => {
+            if (!locale || typeof locale.getSnapshot !== 'function') return LOCALE_SNAPSHOT
+            try {
+              return locale.getSnapshot() || LOCALE_SNAPSHOT
+            } catch {
+              return LOCALE_SNAPSHOT
+            }
+          }, [])
+          React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+          return h(MigrateSection, { t, pickDirectory })
         }
 
         ctx.slots.inject('settings.section', () =>

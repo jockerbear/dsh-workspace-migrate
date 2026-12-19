@@ -2,6 +2,28 @@
 
 All notable changes to this project. Versions follow SemVer (`0.x`).
 
+## 0.9.0 — 2026-12-19
+
+### Added
+
+- **Model routes land on this machine's default model** (upstream 0.10.7 #11). Imported and fast-forwarded sessions get one `model/selection` accounting event pointing at the local `agentDefaultModel` selection, so a continued conversation authenticates here instead of chasing the old machine's provider. `modelRoute: 'keep'` preserves the bundled route; the new `tools/fix-session-model-route.mjs` repairs already-imported sessions offline (run `--dry-run` first, after fully exiting DSH).
+- **Oversized files travel beside the bundle** (upstream 0.10.2): files beyond the 4 GiB envelope limit are excluded from the archive and staged under `<包名>.large/` with a `large-files.json` manifest; import restores them automatically when the directory rides along (override the location with `largeDir`).
+- **Attachment packing follows references** (upstream 0.7.0): the bundle carries only the attachments the exported sessions reference, not the whole library. `attachmentsMode: 'all'` restores whole-library packing; if no reference resolves the exporter falls back to whole-library packing rather than ship a bundle missing blobs.
+- **Plugin manifest + setup conversation** (upstream 0.6.0): `includePlugins` records the source profile's plugin list as `plugins.json` (local `link:`/`file:` plugins are marked, never assumed installable); importing with `pluginSetup: true` creates one "插件安装" conversation whose messages contain the install commands as text. Nothing is ever installed automatically.
+- **"Undo this import" survives a restart** (upstream 0.7.0): what the last import created is persisted to `~/.dsh/migrations/last-import.json`. Undo moves sessions into `~/.dsh/trash/undo-import-<ts>/` with a MANIFEST instead of hard-deleting, and refuses any session whose event count grew since (continued conversations are never taken away). New route `GET /api/dsh-migrate/last-import`.
+
+### Changed
+
+- **Lineage comparison is content-based** (upstream 0.10.5 #7): `time` and accounting events (`model/selection`, `agent/inbox/spliced`, delivery markers, placeholder system heads) no longer decide whether two logs are the same session — round-trip imports no longer report phantom "diverged" histories. Genuine content divergence still refuses to merge and never touches the local log.
+- **Fast-forward tails renumber when counts drift**: appended events carry contiguous seqs, and their internal seq references (`image/offload` `targets[].seq`, envelope `sourceEventSeqs`, `surfaceOp` ranges, `messageSeqs`, `throughSeq`, `headerSeq`, …) move with them (upstream 0.10.8 #13).
+- **One build spans DSH 0.2.x and 0.3.x** (upstream 0.10.6 engines shape). Verified on DSH 0.3.0-rc.4; on 0.2.x the preserved 0.7.0 code paths apply, and every fast-forward candidate is still constructed through the running DSH's own Session constructor before an append.
+- Project files copy per file instead of one whole-tree `cp` (needed for oversize interception), and every recursive copy refuses source/target pairs whose real paths contain one another (upstream 0.10.9 #14).
+
+### Fixed
+
+- **Placeholder system heads are normalized** (upstream 0.10.7 #9/#10): logs and bundles carrying `source.kind = "system-prompt-placeholder"` were refused as corrupt; they now normalize to the legal `{ kind: "system-prompt", placeholder: true }` shape on every bundle-read path.
+- **Dangling `developer/message` `headerSeq` is dropped before writing** (upstream 0.10.4 #5) instead of making the whole session unreadable at the next read; the import report counts cleared fields.
+
 ## 0.8.1 — 2026-12-17
 
 ### Fixed

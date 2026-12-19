@@ -18,15 +18,15 @@
 
 ```bash
 # 桌面端（推荐：Release 预构建包）
-dsh plugin --profile desktop add "https://github.com/jockerbear/dsh-workspace-migrate/releases/download/v0.8.0/dsh-workspace-migrate-0.8.0.tgz"
+dsh plugin --profile desktop add "https://github.com/jockerbear/dsh-workspace-migrate/releases/download/v0.9.0/dsh-workspace-migrate-0.9.0.tgz"
 
 # 或从仓库源码装
 dsh plugin --profile desktop add github:jockerbear/dsh-workspace-migrate
 ```
 
-⚠️ **不要用裸包名 `dsh-workspace-migrate`**：npm 上的同名包是上游 0.5.4（lij0000-arch），不是本仓库。
+⚠️ **不要用裸包名 `dsh-workspace-migrate`**：npm 上的同名包是上游 lij0000-arch 的发布线（当前 0.10.x），不是本仓库。
 
-> **版本对应**：`0.8.0` 支持 DSH **0.3.x（从 0.3.0-rc.1 起，`engines.dsh ^0.3.0-rc.1`）**。仍在 DSH 0.2.x 上的机器请装 [v0.7.0](https://github.com/jockerbear/dsh-workspace-migrate/releases/tag/v0.7.0)；两台机器建议使用同一 DSH 版本，跨版本导入时会逐会话试校验，读不动的会话会跳过并在报告里写明。
+> **版本对应**：`0.9.0` 起一个构建同时支持 DSH **0.2.x 与 0.3.x**（`engines.dsh`：`>=0.2.1-rc.2 <0.3.0 || >=0.2.2-rc.1 <0.3.0 || >=0.2.3-alpha.1 <0.3.0 || >=0.3.0-rc.1 <0.4.0`）。0.3 实测基线 0.3.0-rc.4；0.2.x 走保留的 0.7.0 代码路径（快进追加前仍会用运行中 DSH 的构造器试校验）。更旧的构建对应关系：0.8.x 只支持 0.3.x，[v0.7.0](https://github.com/jockerbear/dsh-workspace-migrate/releases/tag/v0.7.0) 只支持 0.2.x。两台机器建议使用同一 DSH 版本，跨版本导入时会逐会话试校验，读不动的会话会跳过并在报告里写明。
 
 不想用命令行：设置 → 插件 里安装，或在一个对话里让 agent 用 `plugin_manager` 装这个仓库。装完刷新页面，**设置 → 备份与迁移** 出现即可用。
 
@@ -47,7 +47,7 @@ dsh plugin --profile desktop add github:jockerbear/dsh-workspace-migrate
 
 - **读**：`~/.dsh/sessions`（会话事件流）、`~/.dsh/storages/workspace.json`（项目登记、置顶/归档集合）、`~/.dsh/attachments`、以及所选项目目录
 - **写**：经公开服务新建会话与项目登记（`sessionPersistence` / `workspaceRegistry`）、按路径映射复制项目文件与附件
-- **删**：只有「撤销这次导入」会删，而且只删**本次进程内由本插件创建**的项目登记与会话目录，其它 id 一律拒绝
+- **删**：只有「撤销上一次导入」会动，且只动**由本插件的上次导入创建**的项目登记与会话目录，其它 id 一律拒绝；内容移入 `~/.dsh/trash/undo-import-<时间>/`（带 MANIFEST）而非硬删，导入后被继续聊过的会话拒撤销
 - **网络**：不向外发起请求；仅在本机 `127.0.0.1` 注册 `/api/dsh-migrate` 供当前页面调用
 - **鉴权**：每个请求都经宿主 `ctx.connection.requestRejection()` 校验浏览器签名凭据，被拒返回 401/403；宿主没有该服务时**直接返回 503**，不回退到 Origin/Host 比较（请求头可以伪造，不能当身份凭据）
 - **凭据**：不读取、不导出 `~/.dsh/.credentials.yaml`
@@ -89,6 +89,24 @@ dsh plugin --profile desktop add github:jockerbear/dsh-workspace-migrate
 
 报告会给出「增量更新 N · 追加 M 事件 · 已最新 K」；**追加的事件无法用「撤销这次导入」回退**（撤销只删本次新建的会话/项目）。需要严格回退时，请在导入前备份 `~/.dsh/sessions`。
 
+## 模型路由（0.9.0+）
+
+旧机器上的会话带着旧机器的模型路由（`model/selection`），换机后直接续聊会去鉴权不存在的 provider。现在导入与增量追加都会在会话末尾补一条 `model/selection` 记账事件，落到**本机当前默认模型**（设置里选中的那个）；这条事件不参与内容比较、不计撤销。想保留旧路由就在导入页取消「把会话路由到本机默认模型」（`modelRoute: 'keep'`）。
+
+已经用旧版导入过的会话可以用随包工具离线修复（**先完全退出 DSH**，先 `--dry-run` 预览再 `--apply`）：
+
+```bash
+node <插件目录>/tools/fix-session-model-route.mjs --provider <本机provider> --model <本机model> --all --dry-run
+```
+
+## 超大文件与 `.large/`（0.9.0+）
+
+迁移包（zip）单文件上限 4 GiB。导出时超限的项目文件**不进包**，而是放在包旁的 `<包名>.large/` 目录里（结构与包内一致），并写一份 `large-files.json` 清单；导入时把 `.large/` 目录和迁移包放在一起（同级目录），插件会自动把文件还原到目标项目，并在报告里给出还原/缺失计数。没带 `.large/` 时其余内容照常导入，缺失项会在报告里列出期望位置。
+
+## 插件清单与安装会话（0.9.0+）
+
+导出时勾选「包含插件清单」会把本机 profile 的已装插件（名称/来源）记进包内 `plugins.json`——**只记录，不执行安装**。新机器导入时勾选「创建插件安装会话」，会在侧栏「插件安装」项目里生成一个会话，把每条安装命令写成文本清单，由你在对话里确认后逐条执行。`link:`/`file:` 本地插件会标记为不随包、需手工拷贝。
+
 ## 新电脑：导入
 
 1. 装好 DSH，从迁移包的 `plugin/dsh-migrate/` 安装本插件
@@ -109,7 +127,7 @@ dsh plugin --profile desktop add github:jockerbear/dsh-workspace-migrate
 - 同 id 会话默认按「快进合并」处理（见上一节）：本机是旧前缀就追加，已最新或分叉则跳过，绝不覆盖本机
 - fork 出来的会话按 DSH 原生 seeded 结构导入（继承前缀 + 标记），不再展开复制
 - 归档/置顶状态会尽量恢复
-- 导入错了可以用「撤销这次导入」按本次报告里的 id 回滚
+- 导入错了可以用「撤销上一次导入」回滚：记录跨重启保留（`~/.dsh/migrations/last-import.json`），撤销内容进回收目录可手工找回，不会把导入后新增的对话一起带走
 - 报告里的「未归属项目的会话」表示该会话的 cwd 不落在任何项目目录，检查一下路径映射即可
 
 ## 导入前体检
@@ -132,11 +150,13 @@ dsh plugin --profile desktop add github:jockerbear/dsh-workspace-migrate
 
 - **日志格式有方向性**：同版本之间可完整导入；跨版本时每个会话会先用本机 DSH 构造器试校验，能读的照常导入，读不动的跳过并在报告里写明原因，不会写出读不出来的会话。建议两台机器使用同一 DSH 版本（0.3.0-rc.1+），差距越大越建议先升级旧机再导出。
 - **凭据不迁移**：`~/.dsh/.credentials.yaml` 不在包里，新电脑需要重新登录。
-- **插件不自动装**：`~/.dsh/profiles/*` 里的插件组合不会自动还原，需要在新电脑上重新装（插件源码随包带走的只有它自己）。
-- 导出目录不能落在被导出的项目里面；这种情况会跳过该项目的文件并给出提醒。
+- **插件只记录不安装**：插件清单（`plugins.json`）只记录来源与命令文本，安装由你确认后手动执行；`link:`/`file:` 本地插件不随包。迁移包自携带的插件副本只有本插件自己。
+- 导出目录不能落在被导出的项目里面（反向包含同样拒绝）；这种情况会跳过该项目的文件并给出提醒。
+- 浏览器上传迁移包上限 4 GiB；更大的包请在导入页直接填路径（读取端支持 zip64）。
 
 ## 开发
 
 - `index.js`：Host 半边。注册 `sessionPersistence` / `workspaceRegistry` / `webServer`，在 `/api/dsh-migrate` 下提供 `inventory` / `preview` / `export` / `import` / `task` / `rollback`。
 - `client.js`：Client 半边。注册 `settings.section` 的 `migration` 页签，纯 React 无构建。
+- `tools/fix-session-model-route.mjs`：离线修复旧导入会话的模型路由（先 `--dry-run`；需完全退出 DSH 后运行）。
 - 改完 `index.js` 需要在插件页把本插件关掉再打开，模块才会重新加载；`client.js` 一般刷新页面即可。

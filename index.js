@@ -30,6 +30,142 @@ function isCredentialFile(name) {
   return CREDENTIAL_FILE.test(String(name))
 }
 
+// ── event accounting & log hygiene (0.9.0) ─────────────────────────────────
+// "Accounting" events record bookkeeping — model routing, inbox splices,
+// delivery markers, placeholder system heads — not conversation content. Two
+// logs that differ only in accounting events are the same lineage: upstream
+// 0.10.5 (#7) learned the hard way that counting them (and `time`) produced
+// phantom forks on every round trip.
+const ACCOUNTING_EVENT_TYPES = new Set([
+  'model/selection',
+  'agent/inbox/spliced',
+  'session-log-deepseek/delivery-accepted',
+])
+
+function cloneJson(value) {
+  return value === undefined ? undefined : JSON.parse(JSON.stringify(value))
+}
+
+function deepEqual(a, b) {
+  if (a === b) return true
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return false
+  if (Array.isArray(a) !== Array.isArray(b)) return false
+  const keys = Object.keys(a)
+  if (keys.length !== Object.keys(b).length) return false
+  for (const key of keys) {
+    if (!Object.prototype.hasOwnProperty.call(b, key)) return false
+    if (!deepEqual(a[key], b[key])) return false
+  }
+  return true
+}
+
+function isPlaceholderSystemHead(event) {
+  if (event?.type !== 'system/message') return false
+  const source = event?.data?.message?.source
+  return source?.placeholder === true || source?.kind === 'system-prompt-placeholder'
+}
+
+function isAccountingEvent(event) {
+  return ACCOUNTING_EVENT_TYPES.has(event?.type) || isPlaceholderSystemHead(event)
+}
+
+/**
+ * Upstream 0.10.7 (#9/#10): older logs and bundles carry a placeholder system
+ * head spelled `source.kind = "system-prompt-placeholder"`, which DSH v4
+ * refuses to read at all — the whole session lands in the trash. Normalize it
+ * to the legal shape on every bundle-read path; the placeholder flag keeps it
+ * recognizable as bookkeeping.
+ */
+function normalizeSessionDocument(document) {
+  let normalized = 0
+  for (const event of document?.events ?? []) {
+    if (event?.type !== 'system/message') continue
+    const source = event?.data?.message?.source
+    if (source && typeof source === 'object' && source.kind === 'system-prompt-placeholder') {
+      event.data.message.source = { ...source, kind: 'system-prompt', placeholder: true }
+      normalized += 1
+    }
+  }
+  return normalized
+}
+
+/**
+ * Upstream 0.10.4 (#5): `developer/message` events carry `headerSeq`, which
+ * DSH v4 requires to reference an earlier `request/header`. A dangling value
+ * (after trimming or renumbering) poisons the entire session at read time, so
+ * drop just the field and keep the message. Returns the number cleared.
+ */
+function repairDanglingHeaderSeq(events) {
+  const headerSeqs = new Set()
+  for (const event of events ?? []) {
+    if (event?.type === 'request/header' && typeof event.seq === 'number') headerSeqs.add(event.seq)
+  }
+  let cleared = 0
+  for (const event of events ?? []) {
+    if (event?.type !== 'developer/message') continue
+    const data = event.data
+    if (!data || typeof data !== 'object' || !('headerSeq' in data)) continue
+    const headerSeq = data.headerSeq
+    const valid = typeof headerSeq === 'number' && typeof event.seq === 'number' && headerSeq < event.seq && headerSeqs.has(headerSeq)
+    if (!valid) {
+      delete data.headerSeq
+      cleared += 1
+    }
+  }
+  return cleared
+}
+
+// Event-level seq references that must move with renumbered events (upstream
+// 0.10.8 #13). A field-name whitelist alone missed `image/offload` targets and
+// surface-op ranges, which then pointed at nonexistent surface nodes and left
+// the session untitled/unreadable.
+const SEQ_REF_KEYS = new Set(['throughSeq', 'headerSeq', 'startSeq', 'endSeq', 'sourceSeq', 'firstSeq', 'lastSeq'])
+const SEQ_REF_LIST_KEYS = new Set(['messageSeqs', 'sourceEventSeqs', 'seqs'])
+
+function shiftEventSeqRefs(value, delta, minSeq, depth = 0) {
+  if (depth > 12 || value === null || typeof value !== 'object') return
+  if (Array.isArray(value)) {
+    for (const item of value) shiftEventSeqRefs(item, delta, minSeq, depth + 1)
+    return
+  }
+  for (const [key, item] of Object.entries(value)) {
+    if (key === 'targets' && Array.isArray(item)) {
+      // image/offload `targets[].seq`: surface references whose key name is
+      // just `seq`, which a field-name whitelist misses (upstream #13).
+      for (const target of item) {
+        if (target && typeof target === 'object' && typeof target.seq === 'number' && target.seq >= minSeq) {
+          target.seq += delta
+        }
+        shiftEventSeqRefs(target, delta, minSeq, depth + 1)
+      }
+    } else if (SEQ_REF_KEYS.has(key) && typeof item === 'number' && item >= minSeq) {
+      value[key] = item + delta
+    } else if (SEQ_REF_LIST_KEYS.has(key) && Array.isArray(item)) {
+      value[key] = item.map((entry) => (typeof entry === 'number' && entry >= minSeq ? entry + delta : entry))
+    } else {
+      shiftEventSeqRefs(item, delta, minSeq, depth + 1)
+    }
+  }
+}
+
+/** Move a tail batch onto its new seq base, dragging its internal refs along. */
+function renumberTail(tail, startSeq, delta) {
+  if (delta === 0) return
+  for (const event of tail) {
+    if (event && typeof event === 'object') {
+      event.seq = Number(event.seq) + delta
+      // Envelope-level refs (e.g. `sourceEventSeqs`) plus payload refs. The
+      // envelope `seq` itself is already moved and must not be touched again.
+      if (Array.isArray(event.sourceEventSeqs)) {
+        event.sourceEventSeqs = event.sourceEventSeqs.map((entry) =>
+          typeof entry === 'number' && entry >= startSeq ? entry + delta : entry,
+        )
+      }
+      shiftEventSeqRefs(event.data, delta, startSeq)
+    }
+  }
+}
+
 export const name = 'dsh-migrate'
 export const inject = ['sessionPersistence', 'workspaceRegistry', 'webServer', 'tools']
 
@@ -45,6 +181,13 @@ export function apply(ctx, config = {}) {
     typeof config.defaultOutDir === 'string' && config.defaultOutDir.trim()
       ? resolve(config.defaultOutDir.trim())
       : null
+  // Oversized project files never ride in the archive (a zip entry and the
+  // transport envelope top out at 4 GiB); they are staged next to the bundle
+  // with a manifest instead (upstream 0.10.2 `.large/` mechanism).
+  const maxFileBytes =
+    typeof config.maxFileBytes === 'number' && config.maxFileBytes > 0 ? Math.floor(config.maxFileBytes) : 4 * 1024 * 1024 * 1024 - 1
+  const maxBundleBytes =
+    typeof config.maxBundleBytes === 'number' && config.maxBundleBytes > 0 ? Math.floor(config.maxBundleBytes) : 4 * 1024 * 1024 * 1024 - 1
   const tasks = new Map()
   // Rollback may only remove what THIS process created, so a stray or forged
   // request can never delete an unrelated session or project registration.
@@ -351,6 +494,93 @@ export function apply(ctx, config = {}) {
     })
   }
 
+  // ── model routing (0.9.0 · upstream 0.10.7 #11) ─────────────────────────
+  // A migrated session keeps the old machine's model route, so continuing the
+  // conversation tries to authenticate against a provider that may not exist
+  // here. Land the route on this machine's default model by appending one
+  // `model/selection` accounting event; `modelRoute: 'keep'` preserves the
+  // bundled route verbatim. The host without `agentDefaultModel` is never
+  // guessed at.
+  function currentModelSelection() {
+    const service = ctx.get('agentDefaultModel')
+    if (!service || typeof service.currentSelection !== 'function') return null
+    try {
+      const selection = service.currentSelection()
+      if (selection && typeof selection.provider === 'string' && typeof selection.model === 'string') {
+        const result = { provider: selection.provider, model: selection.model }
+        if (typeof selection.reasoningEffort === 'string') result.reasoningEffort = selection.reasoningEffort
+        return result
+      }
+    } catch {
+      /* the service is optional; a broken one must not break an import */
+    }
+    return null
+  }
+
+  function modelSelectionEqual(a, b) {
+    return (
+      a &&
+      b &&
+      a.provider === b.provider &&
+      a.model === b.model &&
+      (a.reasoningEffort ?? null) === (b.reasoningEffort ?? null)
+    )
+  }
+
+  function lastModelSelection(events) {
+    for (let index = events.length - 1; index >= 0; index -= 1) {
+      const event = events[index]
+      if (event?.type === 'model/selection' && event.data && typeof event.data === 'object') return event.data
+    }
+    return null
+  }
+
+  function buildModelRouteEvent(selection, seq, time) {
+    return { type: 'model/selection', seq, time, data: { ...selection } }
+  }
+
+  /** Append the local route to `events` when it differs from the last one. */
+  function ensureModelRoute(events, selection) {
+    if (!selection) return false
+    const last = lastModelSelection(events)
+    if (modelSelectionEqual(last, selection)) return false
+    const lastSeq = events.length > 0 ? Number(events[events.length - 1]?.seq) : -1
+    events.push(buildModelRouteEvent(selection, Number.isFinite(lastSeq) ? lastSeq + 1 : events.length, Date.now()))
+    return true
+  }
+
+  // ── lineage alignment (0.9.0) ───────────────────────────────────────────
+  // Same lineage = the CONTENT events match pairwise once this import's path
+  // mapping is applied to the bundle side. `time` and accounting events never
+  // decide lineage (upstream 0.10.5 #7: "merely opened" markers and our own
+  // model-route events used to read as forks). A local-only content event
+  // means this machine moved on alone; a bundle-only tail is the fast-forward.
+  function alignContentLineage(localEvents, bundleEvents, pairs) {
+    let i = 0
+    let j = 0
+    while (i < localEvents.length && j < bundleEvents.length) {
+      const local = localEvents[i]
+      const bundled = bundleEvents[j]
+      if (isAccountingEvent(local)) {
+        i += 1
+        continue
+      }
+      if (isAccountingEvent(bundled)) {
+        j += 1
+        continue
+      }
+      if (local?.type !== bundled?.type) return { divergedAt: { localIndex: i, bundleIndex: j } }
+      const mapped = pairs.length > 0 ? rewritePaths(cloneJson(bundled.data), pairs, { count: 0 }) : bundled.data
+      if (!deepEqual(local.data, mapped)) return { divergedAt: { localIndex: i, bundleIndex: j } }
+      i += 1
+      j += 1
+    }
+    for (let k = i; k < localEvents.length; k += 1) {
+      if (!isAccountingEvent(localEvents[k])) return { localExtra: true, localIndex: k }
+    }
+    return { bundleTailStart: j }
+  }
+
   /** Read the registry's global archive/pin sets from the durable unit file. */
   async function readRegistrySets(home) {
     try {
@@ -482,7 +712,9 @@ export function apply(ctx, config = {}) {
       req.on('error', fail)
       req.on('data', (chunk) => {
         size += chunk.length
-        if (size > MAX_UPLOAD_BYTES) fail(new Error('迁移包超过 4 GiB；zip64 包不受支持'))
+        if (size > MAX_UPLOAD_BYTES) {
+          fail(new Error('迁移包超过 4 GiB 上传上限；请改用「填路径」方式导入该包（读取端已支持 zip64），或缩小包体'))
+        }
       })
       out.on('finish', () => {
         if (settled) return
@@ -673,6 +905,13 @@ export function apply(ctx, config = {}) {
       const files = join(dir, 'files', safeName(workspace.id))
       sizes[workspace.id] = (await pathExists(files)) ? await dirSize(files) : 0
     }
+    let plugins = []
+    try {
+      const doc = JSON.parse(await fsp.readFile(join(dir, 'plugins.json'), 'utf8'))
+      plugins = Array.isArray(doc?.plugins) ? doc.plugins.map((entry) => ({ name: entry.name, spec: entry.spec, local: Boolean(entry.local) })) : []
+    } catch {
+      plugins = []
+    }
     return {
       path: dir,
       createdAt: manifest.createdAt ?? null,
@@ -682,6 +921,8 @@ export function apply(ctx, config = {}) {
       sessions: Array.isArray(manifest.sessions) ? manifest.sessions.length : 0,
       workspaces: workspaces.map((workspace) => ({ ...workspace, bytes: sizes[workspace.id] ?? 0 })),
       attachments: await pathExists(join(dir, 'attachments')),
+      plugins,
+      largeFiles: manifest.largeFiles ?? 0,
       bytes: manifest.bytes ?? null,
     }
   }
@@ -879,11 +1120,12 @@ export function apply(ctx, config = {}) {
    * looks like a usable bundle to a confused operator).
    */
   async function runExport(task, options) {
-    const scratch = { staging: null, zipLocal: null, unverifiedZip: null }
+    const scratch = { staging: null, zipLocal: null, unverifiedZip: null, large: null }
     try {
       return await runExportCore(task, options, scratch)
     } finally {
       if (scratch.staging) await dropStaging(scratch.staging)
+      if (scratch.large) await dropStaging(scratch.large)
       for (const path of [scratch.zipLocal, scratch.unverifiedZip]) {
         if (!path) continue
         try {
@@ -1090,6 +1332,10 @@ export function apply(ctx, config = {}) {
     const manifestSessions = []
     const includedIds = new Set()
     const sessionState = {}
+    // Attachment references of every exported session (0.9.0, upstream 0.7.0):
+    // the bundle carries only the blobs the conversations actually reference,
+    // not the whole attachment library.
+    const exportAttachmentRefs = new Map()
     let bytes = 0
     let sessionsReused = 0
     let sessionsUpdated = 0
@@ -1117,6 +1363,17 @@ export function apply(ctx, config = {}) {
         manifestSessions.push(previous.meta)
         sessionState[id] = previous
         sessionsReused += 1
+        // The reused session still contributes its attachment references:
+        // read the copy already inside the bundle (cheap, local) instead of
+        // re-encoding the source log.
+        try {
+          const reused = await loadSessionDocument(dir, previous.meta)
+          for (const event of reused.events ?? []) {
+            if (event && event.data) collectAttachments(event.data, exportAttachmentRefs)
+          }
+        } catch {
+          /* a session we cannot re-read here keeps its bundled attachments */
+        }
         task.done += 1
         task.message = `复用未变化的会话 ${sessionsReused} 个`
         continue
@@ -1127,6 +1384,9 @@ export function apply(ctx, config = {}) {
         const handle = await ctx.sessionPersistence.open(id, 'read')
         try {
           const { events } = await handle.read()
+          for (const event of events ?? []) {
+            if (event && event.data) collectAttachments(event.data, exportAttachmentRefs)
+          }
           const document = {
             header: handle.header,
             inheritedEventCount: handle.inheritedEventCount,
@@ -1193,9 +1453,16 @@ export function apply(ctx, config = {}) {
 
     const fileWarnings = []
     // Guard against packaging the bundle into itself: compare against the
-    // FINAL destination (zip location or folder bundle), never the staging dir.
-    const outKey = normalKey(finalZip ? dirname(finalZip) : dir)
+    // FINAL destination (zip location or folder bundle), never the staging
+    // dir, on real paths so junctions/case/trailing seps cannot slip past.
+    const outDir = finalZip ? dirname(finalZip) : dir
     const filesState = {}
+    // 0.9.0 · upstream 0.10.2: oversized files never enter the archive (a zip
+    // entry tops out at 4 GiB and a huge blob breaks sync drives); they are
+    // staged under <包名>.large/ with a manifest the importer restores.
+    const largeEntries = []
+    const largeStage = newStaging('large')
+    scratch.large = largeStage
     let filesCopied = 0
     let filesUnchanged = 0
     let filesRemoved = 0
@@ -1212,14 +1479,20 @@ export function apply(ctx, config = {}) {
         task.done += 1
         continue
       }
-      const sourceKey = normalKey(source)
-      if (outKey === sourceKey || outKey.startsWith(sourceKey + '\\') || outKey.startsWith(sourceKey + '/')) {
+      if (await isInside(outDir, source)) {
         fileWarnings.push(`导出目录位于项目「${workspace.title}」内部，已跳过它的文件复制，避免把导出包复制进自己`)
         task.done += 1
         continue
       }
       const dest = join(dir, 'files', safeName(workspace.id))
       const current = await walkFiles(source, excludes, recordCredentialSkip)
+      const stageLarge = async (relative, info, reason) => {
+        const from = join(source, relative)
+        const to = join(largeStage, 'files', safeName(workspace.id), ...relative.split('/'))
+        await retryFs(() => fsp.mkdir(dirname(to), { recursive: true }), 'large-mkdir')
+        await retryFs(() => fsp.copyFile(from, to), 'large-copy')
+        largeEntries.push({ workspaceId: String(workspace.id), title: workspace.title, path: relative, size: info[0], reason })
+      }
       if (updating) {
         const previousFiles = previousState.files?.[workspace.id] ?? {}
         for (const [relative, info] of current) {
@@ -1228,6 +1501,11 @@ export function apply(ctx, config = {}) {
           try {
             target = safeJoinUnder(dest, relative)
           } catch {
+            continue
+          }
+          if (info[0] > maxFileBytes) {
+            await stageLarge(relative, info, `单文件 ${info[0]} 字节超过上限 ${maxFileBytes}`)
+            await retryFs(() => fsp.rm(target, { force: true }), 'files-remove-oversize')
             continue
           }
           if (before && before[0] === info[0] && before[1] === info[1] && (await pathExists(target))) {
@@ -1260,24 +1538,25 @@ export function apply(ctx, config = {}) {
           filesRemoved += 1
         }
       } else {
-        await retryFs(
-          () =>
-            fsp.cp(source, dest, {
-              recursive: true,
-              force: true,
-              filter: (entry) => {
-                if (normalKey(entry) === normalKey(source)) return true
-                const name = basename(entry)
-                // Defence in depth: walkFiles already reports+skips credentials,
-                // but the bulk copy must never carry one either.
-                if (isCredentialFile(name)) return false
-                return !excludes.has(name.toLowerCase())
-              },
-            }),
-          'files-cp',
-        )
-        filesCopied += current.size
-        for (const info of current.values()) bytesCopied += info[0]
+        // Per-file copy (upstream 0.10.2): the old whole-tree cp could not
+        // intercept oversized files before they entered the archive. walkFiles
+        // already withheld credentials and excluded directories.
+        for (const [relative, info] of current) {
+          let target
+          try {
+            target = safeJoinUnder(dest, relative)
+          } catch {
+            continue
+          }
+          if (info[0] > maxFileBytes) {
+            await stageLarge(relative, info, `单文件 ${info[0]} 字节超过上限 ${maxFileBytes}`)
+            continue
+          }
+          await retryFs(() => fsp.mkdir(dirname(target), { recursive: true }), 'files-mkdir')
+          await retryFs(() => fsp.copyFile(join(source, relative), target), 'files-copy')
+          filesCopied += 1
+          bytesCopied += info[0]
+        }
       }
       filesState[workspace.id] = Object.fromEntries(current)
       task.done += 1
@@ -1306,14 +1585,114 @@ export function apply(ctx, config = {}) {
       }
     }
 
+    // Oversized files: record them in the bundle so the importer knows what to
+    // restore from <包名>.large/ (which lands beside the bundle at the end).
+    if (largeEntries.length > 0) {
+      await retryFs(
+        () =>
+          fsp.writeFile(
+            join(dir, 'large-files.json'),
+            JSON.stringify({ version: 1, maxFileBytes, entries: largeEntries }, null, 2),
+          ),
+        'large-files.json',
+      )
+      fileWarnings.push(
+        `${largeEntries.length} 个超大文件未进包，已放在 <包名>.large/（${largeEntries.slice(0, 3).map((entry) => entry.path).join('、')}${largeEntries.length > 3 ? ' 等' : ''}）；导入时把 .large/ 目录与迁移包放在一起即可自动还原。`,
+      )
+    }
+
     let attachmentsBytes = 0
     const attachmentsRoot = join(home, 'attachments')
     if (options.includeAttachments && (await pathExists(attachmentsRoot))) {
-      await retryFs(() => fsp.cp(attachmentsRoot, join(dir, 'attachments'), { recursive: true, force: true }), 'attachments-cp')
+      const mode = options.attachmentsMode === 'all' ? 'all' : 'referenced'
+      if (mode === 'all') {
+        await retryFs(() => fsp.cp(attachmentsRoot, join(dir, 'attachments'), { recursive: true, force: true }), 'attachments-cp')
+      } else {
+        // 0.9.0 · upstream 0.7.0: only the attachments the exported sessions
+        // reference (their 154 MB library became 1.2 MB referenced). A bundle
+        // without references to scan keeps the whole library — never silently
+        // ship a bundle missing blobs a conversation points at.
+        const attachmentsService = ctx.get('attachments')
+        const resolveHostPath = (ref) => {
+          try {
+            if (typeof ref.mediaType === 'string' && typeof attachmentsService?.imageHostPath === 'function') {
+              return attachmentsService.imageHostPath(ref)
+            }
+            if (typeof attachmentsService?.fileHostPath === 'function') return attachmentsService.fileHostPath(ref)
+          } catch {
+            /* fall through to the full-copy fallback below */
+          }
+          return undefined
+        }
+        const staged = new Set()
+        let resolveFailed = 0
+        for (const [id, ref] of exportAttachmentRefs) {
+          const hostPath = resolveHostPath(ref)
+          if (!hostPath) {
+            resolveFailed += 1
+            continue
+          }
+          const relative = String(hostPath).slice(attachmentsRoot.length).replace(/^[\\/]+/, '')
+          if (!relative || relative.startsWith('..')) {
+            resolveFailed += 1
+            continue
+          }
+          const target = safeJoinUnder(join(dir, 'attachments'), relative)
+          await retryFs(() => fsp.mkdir(dirname(target), { recursive: true }), 'attachments-mkdir')
+          await retryFs(() => fsp.copyFile(hostPath, target), 'attachments-copy')
+          staged.add(normalKey(target))
+        }
+        if (resolveFailed > 0 && exportAttachmentRefs.size > 0 && staged.size === 0) {
+          // Nothing resolved: the service is missing or misbehaving — fall
+          // back to the old whole-library copy rather than lose attachments.
+          fileWarnings.push(`附件引用解析失败（${resolveFailed} 条），回退为整库打包附件`)
+          await retryFs(() => fsp.cp(attachmentsRoot, join(dir, 'attachments'), { recursive: true, force: true }), 'attachments-cp')
+        } else {
+          if (resolveFailed > 0) {
+            fileWarnings.push(`${resolveFailed} 个附件引用无法解析到本机文件，未打包（详见会话「导入前体检」）`)
+          }
+          // Incremental hygiene: a blob no session references any more must
+          // not linger in an updated bundle.
+          const stagedRoot = join(dir, 'attachments')
+          const stale = []
+          const stack = [stagedRoot]
+          while (stack.length > 0) {
+            const currentDir = stack.pop()
+            let entries = []
+            try {
+              entries = await fsp.readdir(currentDir, { withFileTypes: true })
+            } catch {
+              continue
+            }
+            for (const entry of entries) {
+              const full = join(currentDir, entry.name)
+              if (entry.isDirectory()) stack.push(full)
+              else if (entry.isFile() && !staged.has(normalKey(full))) stale.push(full)
+            }
+          }
+          for (const path of stale) await retryFs(() => fsp.rm(path, { force: true }), 'attachments-prune')
+        }
+      }
       attachmentsBytes = await dirSize(join(dir, 'attachments'))
     }
 
     const filesBytes = await dirSize(join(dir, 'files'))
+    // 0.9.0 · upstream 0.6.0: record the source profile's plugin list (text
+    // only — installs stay human-operated). Updates keep the bundle's original
+    // state: no manifest stays no manifest unless explicitly asked.
+    let pluginManifest = null
+    const hadPlugins = await pathExists(join(dir, 'plugins.json'))
+    const wantPlugins = options.includePlugins === true || (updating && options.includePlugins !== false && hadPlugins)
+    if (wantPlugins) {
+      pluginManifest = await collectPluginManifest()
+      if (pluginManifest) {
+        await retryFs(() => fsp.writeFile(join(dir, 'plugins.json'), JSON.stringify(pluginManifest, null, 2)), 'plugins.json')
+      } else {
+        fileWarnings.push('未能读取本机 profile 的插件清单（profiles/*/package.json 缺失），未写入 plugins.json')
+      }
+    } else if (hadPlugins) {
+      await retryFs(() => fsp.rm(join(dir, 'plugins.json'), { force: true }), 'plugins.json')
+    }
     // Ship this plugin itself so the target machine can install it without a
     // separate copy; the bundle is useless there without the same plugin.
     // Fork audit fix (ARCH-01/04): copy an explicit install-file whitelist —
@@ -1346,6 +1725,11 @@ export function apply(ctx, config = {}) {
       )
     }
     const totalBytes = bytes + filesBytes + attachmentsBytes
+    if (totalBytes > maxBundleBytes) {
+      fileWarnings.push(
+        `迁移包内容合计 ${totalBytes} 字节超过建议上限 ${maxBundleBytes}：本插件的 zip 已支持 ZIP64，但部分旧解压工具可能打不开，建议缩小导出范围或分批导出`,
+      )
+    }
     const manifest = {
       schema: BUNDLE_SCHEMA,
       kind: BUNDLE_KIND,
@@ -1362,7 +1746,10 @@ export function apply(ctx, config = {}) {
       options: {
         includeFiles: Boolean(options.includeFiles),
         includeAttachments: Boolean(options.includeAttachments),
+        includePlugins: Boolean(pluginManifest),
+        attachmentsMode: options.attachmentsMode === 'all' ? 'all' : 'referenced',
       },
+      largeFiles: largeEntries.length,
       excludes: [...excludes],
       bytes: totalBytes,
       sessions: manifestSessions,
@@ -1425,6 +1812,8 @@ export function apply(ctx, config = {}) {
       filesUnchanged,
       filesRemoved,
       bytesCopied,
+      largeFiles: { count: largeEntries.length, dir: null },
+      plugins: pluginManifest ? pluginManifest.plugins.length : 0,
       warnings: fileWarnings,
     }
     // Fork patch P2: seal every finished export (full or update) so
@@ -1489,6 +1878,22 @@ export function apply(ctx, config = {}) {
     } else {
       result.packed = false
     }
+    // Land <包名>.large/ beside the finished bundle (zip or folder) so the
+    // sync drive carries the oversize payload along with its archive.
+    if (largeEntries.length > 0) {
+      task.message = '放置超大文件目录…'
+      const largeRoot = `${finalZip ? finalZip.replace(/\.zip$/i, '') : trimSep(dir)}.large`
+      await retryFs(() => fsp.rm(largeRoot, { recursive: true, force: true }), 'large-root')
+      await retryFs(() => fsp.mkdir(dirname(largeRoot), { recursive: true }), 'large-root-mkdir')
+      await retryFs(() => fsp.cp(largeStage, largeRoot, { recursive: true, force: true }), 'large-place')
+      result.largeFiles = { count: largeEntries.length, dir: largeRoot }
+    }
+    try {
+      await dropStaging(largeStage)
+      scratch.large = null
+    } catch {
+      /* TEMP is self-healing */
+    }
     return result
   }
 
@@ -1524,9 +1929,13 @@ export function apply(ctx, config = {}) {
       if (name.endsWith('.zst')) {
         const zstd = await loadZstd()
         if (!zstd) throw new Error('本机运行时不支持 zstd，无法解压会话文件')
-        return JSON.parse(zstd.zstdDecompressSync(buffer).toString('utf8'))
+        const document = JSON.parse(zstd.zstdDecompressSync(buffer).toString('utf8'))
+        normalizeSessionDocument(document)
+        return document
       }
-      return JSON.parse(buffer.toString('utf8'))
+      const document = JSON.parse(buffer.toString('utf8'))
+      normalizeSessionDocument(document)
+      return document
     }
     throw new Error(`迁移包缺少会话文件：${meta.id}`)
   }
@@ -1562,16 +1971,275 @@ export function apply(ctx, config = {}) {
     return removed
   }
 
+  /** Undo variant of removeSessionDirs: move into trash instead of deleting. */
+  async function moveSessionDirsToTrash(root, id, trashDir) {
+    const safeId = String(id)
+    if (!isSafePathSegment(safeId)) return 0
+    let moved = 0
+    let projects
+    try {
+      projects = await fsp.readdir(root, { withFileTypes: true })
+    } catch {
+      return moved
+    }
+    for (const project of projects) {
+      if (!project.isDirectory()) continue
+      const projectRoot = resolve(join(root, project.name))
+      const target = resolve(join(projectRoot, safeId))
+      if (target === projectRoot || !target.startsWith(projectRoot + sep)) continue
+      if (!(await pathExists(target))) continue
+      const destination = join(trashDir, 'sessions', project.name, safeId)
+      await fsp.mkdir(dirname(destination), { recursive: true })
+      await fsp.rename(target, destination)
+      moved += 1
+      try {
+        const rest = await fsp.readdir(join(root, project.name))
+        if (rest.length === 0) await fsp.rmdir(join(root, project.name))
+      } catch {
+        /* keep a non-empty project directory */
+      }
+    }
+    return moved
+  }
+
+  // ── copy containment (0.9.0 · upstream 0.10.9 #14) ──────────────────────
+  // `cp -r` between two directories whose real paths contain one another
+  // copies the destination into itself until the filesystem gives up. Compare
+  // realpath boundaries (junctions, case and trailing separators must not
+  // slip past) before any recursive copy.
+  async function realPathSafe(path) {
+    try {
+      return await fsp.realpath(path)
+    } catch {
+      return resolve(String(path))
+    }
+  }
+
+  async function pathsIntersect(a, b) {
+    const left = normalKey(await realPathSafe(a))
+    const right = normalKey(await realPathSafe(b))
+    return (
+      left === right ||
+      left.startsWith(right + '\\') ||
+      left.startsWith(right + '/') ||
+      right.startsWith(left + '\\') ||
+      right.startsWith(left + '/')
+    )
+  }
+
+  /** One-directional containment on real paths: is `candidate` inside `root`? */
+  async function isInside(candidate, root) {
+    const child = normalKey(await realPathSafe(candidate))
+    const parent = normalKey(await realPathSafe(root))
+    return child === parent || child.startsWith(parent + '\\') || child.startsWith(parent + '/')
+  }
+
+  // ── persistent undo record (0.9.0 · upstream 0.7.0) ─────────────────────
+  // "Undo this import" used to die with the process. The plugin now persists
+  // what the last import created (ids + event counts) so the undo survives a
+  // restart — and can refuse sessions that were continued since (their event
+  // count grew), which an undo must never delete.
+  function lastImportPath() {
+    return join(dshHome(), 'migrations', 'last-import.json')
+  }
+
+  async function readLastImportRecord() {
+    try {
+      const record = JSON.parse(await fsp.readFile(lastImportPath(), 'utf8'))
+      return record && record.kind === 'dsh-migrate-last-import' && record.rolledBackAt == null ? record : null
+    } catch {
+      return null
+    }
+  }
+
+  async function writeLastImportRecord(sourcePath, report, sessionEventCounts) {
+    const target = lastImportPath()
+    await fsp.mkdir(dirname(target), { recursive: true })
+    const record = {
+      kind: 'dsh-migrate-last-import',
+      schema: 1,
+      createdAt: new Date().toISOString(),
+      bundle: sourcePath,
+      workspaces: report.workspaces.filter((entry) => createdWorkspaces.has(entry.id)).map((entry) => entry.id),
+      sessions: [...report.importedSessions],
+      sessionEvents: Object.fromEntries(sessionEventCounts),
+    }
+    await retryFs(() => fsp.writeFile(`${target}.tmp`, JSON.stringify(record, null, 2), 'utf8'), 'last-import.tmp')
+    await retryFs(() => fsp.rename(`${target}.tmp`, target), 'last-import')
+    return record
+  }
+
+  async function lastImportView() {
+    const record = await readLastImportRecord()
+    return record
+      ? {
+          hasRecord: true,
+          createdAt: record.createdAt,
+          bundle: record.bundle ?? null,
+          sessions: (record.sessions ?? []).length,
+          workspaces: (record.workspaces ?? []).length,
+        }
+      : { hasRecord: false }
+  }
+
+  // ── plugin manifest & setup session (0.9.0 · upstream 0.6.0) ────────────
+  // The bundle can carry the installed-plugin list of the source profile.
+  // Importing turns it into ONE setup conversation whose messages contain the
+  // install commands as text — the plugin never executes an install (red
+  // line 1: imports stay human-operated).
+  async function collectPluginManifest() {
+    const profilesRoot = join(dshHome(), 'profiles')
+    let profileName = (process.env.DSH_PROFILE ?? '').trim()
+    if (!profileName) {
+      try {
+        const names = (await fsp.readdir(profilesRoot, { withFileTypes: true })).filter((entry) => entry.isDirectory()).map((entry) => entry.name)
+        profileName = names.includes('desktop') ? 'desktop' : (names[0] ?? '')
+      } catch {
+        profileName = ''
+      }
+    }
+    if (!profileName) return null
+    try {
+      const packageJson = JSON.parse(await fsp.readFile(join(profilesRoot, profileName, 'package.json'), 'utf8'))
+      const dependencies = packageJson?.dependencies ?? {}
+      const plugins = Object.entries(dependencies).map(([name, spec]) => {
+        const text = String(spec ?? '')
+        const local = /^(link:|file:)/.test(text)
+        return { name, spec: text, local, source: local ? 'local' : /^(https?:|github:)/.test(text) ? 'url' : 'npm' }
+      })
+      return { profile: profileName, plugins }
+    } catch {
+      return null
+    }
+  }
+
+  async function createPluginSetupSession(dir) {
+    const manifest = JSON.parse(await fsp.readFile(join(dir, 'plugins.json'), 'utf8'))
+    const plugins = Array.isArray(manifest?.plugins) ? manifest.plugins : []
+    if (plugins.length === 0) return { created: false, reason: '迁移包插件清单为空' }
+    const profile = String(manifest.profile ?? 'desktop')
+    const lines = plugins.map((plugin) => {
+      if (plugin.local) return `- ${plugin.name}（本地插件 ${plugin.spec}，不随迁移包；请从原机拷贝后再装）`
+      // npm specs are bare versions/ranges — the command needs name@spec to
+      // resolve; URL/github specs install as-is.
+      const target = plugin.source === 'npm' ? `${plugin.name}@${plugin.spec}` : plugin.spec
+      return `- ${plugin.name}：dsh plugin --profile ${profile} add ${target}`
+    })
+    const text = [
+      `以下插件来自迁移包记录的 profile「${profile}」，请确认后逐条执行安装（本清单不会自动执行任何安装命令）：`,
+      '',
+      ...lines,
+    ].join('\n')
+    const setupDir = join(dshHome(), 'plugin-setup')
+    await fsp.mkdir(setupDir, { recursive: true })
+    let entity =
+      typeof ctx.workspaceRegistry.resolveByPath === 'function'
+        ? await ctx.workspaceRegistry.resolveByPath(setupDir).catch(() => undefined)
+        : undefined
+    if (!entity) entity = await ctx.workspaceRegistry.create(setupDir, '插件安装')
+    const now = Date.now()
+    const id = `session-${randomUUID()}`
+    const snapshots = await ctx.sessionPersistence.list().catch(() => [])
+    const version = pickFormatVersion(snapshots)
+    const events = [
+      {
+        type: 'system/message',
+        seq: 0,
+        time: now,
+        data: {
+          turn: 1,
+          step: 1,
+          message: {
+            role: 'system',
+            source: { kind: 'system-prompt', placeholder: true },
+            content: [{ type: 'text', text: '本会话由「备份与迁移」创建，记录迁移包里的插件清单与安装命令。命令只是文本，不会自动执行。' }],
+          },
+        },
+      },
+      {
+        type: 'user/message',
+        seq: 1,
+        time: now,
+        data: {
+          content: [{ type: 'text', text }],
+          source: { kind: 'user' },
+          role: 'user',
+          id: randomUUID(),
+        },
+      },
+      { type: 'session/title', seq: 2, time: now, data: { title: `插件安装清单（${plugins.length} 个）`, messageSeqs: [1], source: { kind: 'fallback' } } },
+    ]
+    const header = { id, createdAt: now, cwd: setupDir, ...(typeof version === 'number' ? { version } : {}) }
+    const probeError = await validateCandidateLog(header, events, 0)
+    if (probeError !== null && probeError !== undefined) {
+      throw new Error(`安装会话未通过 DSH 日志校验：${probeError}`)
+    }
+    const handle = await ctx.sessionPersistence.create(header)
+    try {
+      await handle.append(events)
+      await handle.flush()
+    } finally {
+      await handle.close()
+    }
+    try {
+      await entity.attachSession(id)
+    } catch {
+      /* a session without a workspace still opens fine */
+    }
+    createdSessions.add(id)
+    return { created: true, sessionId: id, workspace: String(entity.id), plugins: plugins.length }
+  }
+
   async function rollback(payload) {
-    const workspaceIds = Array.isArray(payload.workspaceIds) ? payload.workspaceIds.map(String) : []
-    const sessionIds = Array.isArray(payload.sessionIds) ? payload.sessionIds.map(String) : []
-    const result = { workspaces: [], sessions: [] }
+    // Trusted ids come from this process's creations, or — with `last: true` —
+    // from the record this plugin wrote at the end of the last import. Nothing
+    // else is ever deletable.
+    const record = payload && payload.last === true ? await readLastImportRecord() : null
+    if (payload && payload.last === true && !record) {
+      return { workspaces: [], sessions: [], error: '没有可撤销的最近导入记录（可能已撤销或记录缺失）' }
+    }
+    const workspaceIds = record ? [...(record.workspaces ?? [])] : Array.isArray(payload.workspaceIds) ? payload.workspaceIds.map(String) : []
+    const sessionIds = record ? [...(record.sessions ?? [])] : Array.isArray(payload.sessionIds) ? payload.sessionIds.map(String) : []
+    const trustedWorkspaces = record ? new Set(record.workspaces ?? []) : createdWorkspaces
+    const trustedSessions = record ? new Set(record.sessions ?? []) : createdSessions
+    // Undo moves things into ~/.dsh/trash/undo-import-<ts>/ instead of hard
+    // deleting them, with a MANIFEST for manual recovery.
+    const trashDir = join(dshHome(), 'trash', `undo-import-${stamp()}`)
+    const manifest = { kind: 'dsh-migrate-undo-import', schema: 1, createdAt: new Date().toISOString(), bundle: record?.bundle ?? null, workspaces: [], sessions: [] }
+    let trashMade = false
+    const result = { workspaces: [], sessions: [], trash: trashDir }
+    // Pre-scan: a session that was continued after the import owns new content
+    // the undo must never take away. While any such session exists, workspace
+    // registrations stay untouched too — removing the grouping under a kept
+    // conversation would only strand it.
+    const protectedSessions = new Set()
+    if (record) {
+      for (const id of sessionIds) {
+        const expected = record.sessionEvents?.[id]
+        if (typeof expected !== 'number') continue
+        try {
+          const stored = await readStoredSession(id)
+          if (stored.events.length > expected) protectedSessions.add(id)
+        } catch {
+          /* unreadable here; the move below still refuses unsafe paths */
+        }
+      }
+    }
     for (const id of workspaceIds) {
-      if (!createdWorkspaces.has(id)) {
+      if (!trustedWorkspaces.has(id)) {
         result.workspaces.push({ id, refused: '不是本次运行创建的项目，已拒绝删除' })
         continue
       }
+      if (protectedSessions.size > 0) {
+        result.workspaces.push({ id, refused: '有会话在导入后被继续使用，撤销已跳过项目登记删除（保留归属）' })
+        continue
+      }
       try {
+        const entity = typeof ctx.workspaceRegistry.get === 'function' ? ctx.workspaceRegistry.get(id) : undefined
+        if (entity) {
+          manifest.workspaces.push({ id, path: entity.path, title: entity.title, sessionIds: [...entity.sessionIds].map(String) })
+          trashMade = true
+        }
         result.workspaces.push({ id, removed: await ctx.workspaceRegistry.delete(id) })
       } catch (error) {
         result.workspaces.push({ id, error: error instanceof Error ? error.message : String(error) })
@@ -1579,14 +2247,39 @@ export function apply(ctx, config = {}) {
     }
     const root = join(dshHome(), 'sessions')
     for (const id of sessionIds) {
-      if (!createdSessions.has(id)) {
+      if (!trustedSessions.has(id)) {
         result.sessions.push({ id, refused: '不是本次运行导入的会话，已拒绝删除' })
         continue
       }
+      if (protectedSessions.has(id)) {
+        result.sessions.push({ id, refused: '导入后已被继续使用（事件数已增长），已拒绝撤销' })
+        continue
+      }
       try {
-        result.sessions.push({ id, removed: await removeSessionDirs(root, id) })
+        const moved = await moveSessionDirsToTrash(root, id, trashDir)
+        if (moved > 0) {
+          trashMade = true
+          manifest.sessions.push({ id, moved })
+        }
+        result.sessions.push({ id, removed: moved })
       } catch (error) {
         result.sessions.push({ id, error: error instanceof Error ? error.message : String(error) })
+      }
+    }
+    if (trashMade) {
+      try {
+        await fsp.mkdir(trashDir, { recursive: true })
+        await fsp.writeFile(join(trashDir, 'MANIFEST.json'), JSON.stringify(manifest, null, 2), 'utf8')
+      } catch {
+        /* the moves themselves already succeeded */
+      }
+    }
+    if (record) {
+      try {
+        record.rolledBackAt = new Date().toISOString()
+        await fsp.writeFile(lastImportPath(), JSON.stringify(record, null, 2), 'utf8')
+      } catch {
+        /* worst case the undo can be attempted twice; both runs are safe */
       }
     }
     return result
@@ -1654,28 +2347,13 @@ export function apply(ctx, config = {}) {
     return auditEventList(document.events ?? [])
   }
 
-  // ── incremental re-import (0.7.0) ────────────────────────────────────────
+  // ── incremental re-import (0.7.0 → 0.9.0 alignment) ─────────────────────
   // A historical session that was re-activated on the source machine keeps its
   // id but grows. The bundle therefore carries a longer log; the destination
-  // must append the unseen tail instead of skipping the id. Only a strict
-  // prefix match is accepted (fast-forward), so a diverged local log — for
-  // example one that was resumed here too — is never overwritten, truncated or
-  // interleaved. Prefix identity uses seq/type/time: path rewriting mutates
-  // event.data only and must never make the same lineage look different.
-  function lineageKey(event) {
-    return `${event?.seq}\u0000${event?.type}\u0000${event?.time}`
-  }
-
-  function firstLineageMismatch(localEvents, bundleEvents, length) {
-    const limit = Math.min(length, localEvents.length, bundleEvents.length)
-    for (let index = 0; index < limit; index += 1) {
-      const local = localEvents[index]
-      const bundled = bundleEvents[index]
-      if (local?.seq !== index || bundled?.seq !== index) return index
-      if (lineageKey(local) !== lineageKey(bundled)) return index
-    }
-    return -1
-  }
+  // must append the unseen tail instead of skipping the id. Only a shared
+  // lineage is accepted (fast-forward via alignContentLineage), so a diverged
+  // local log — for example one that was resumed here too — is never
+  // overwritten, truncated or interleaved.
 
   async function readStoredSession(id) {
     const handle = await ctx.sessionPersistence.open(id, 'read')
@@ -1866,22 +2544,34 @@ export function apply(ctx, config = {}) {
     const localEvents = local.events
     const localCount = localEvents.length
     const bundleCount = bundleEvents.length
-    const mismatch = firstLineageMismatch(localEvents, bundleEvents, Math.min(localCount, bundleCount))
-    if (mismatch >= 0) {
-      return { outcome: 'conflict', reason: `两端已分叉（第 ${mismatch + 1} 个事件不一致），未改动本机` }
-    }
-    if (localCount === bundleCount) return { outcome: 'upToDate', total: localCount }
-    if (localCount > bundleCount) {
+    const alignment = alignContentLineage(localEvents, bundleEvents, pairs)
+    if (alignment.divergedAt) {
       return {
-        outcome: 'localNewer',
-        reason: `本机较新（本机 ${localCount} 个事件 / 包内 ${bundleCount} 个），未改动本机`,
+        outcome: 'conflict',
+        reason: `两端已分叉（本机第 ${alignment.divergedAt.localIndex + 1} 个内容事件与包内不一致），未改动本机`,
       }
     }
-    const tail = bundleEvents.slice(localCount)
-    if (tail.length === 0) return { outcome: 'upToDate', total: localCount }
-    if (tail[0]?.seq !== localCount) {
-      return { outcome: 'conflict', reason: `事件序号不连续（本机 ${localCount} 个事件，包内从 ${tail[0]?.seq} 起）` }
+    if (alignment.localExtra) {
+      return {
+        outcome: 'localNewer',
+        reason: `本机较新（本机内容多于包内：本机 ${localCount} 个事件 / 包内 ${bundleCount} 个），未改动本机`,
+      }
     }
+    // Only content events fast-forward. Trailing bookkeeping markers the
+    // bundle carries but this machine cannot pair one-to-one (delivery
+    // markers, the source's model route, placeholder heads) must never be
+    // appended, or every re-import would append them again.
+    const tail = bundleEvents.slice(alignment.bundleTailStart).filter((event) => !isAccountingEvent(event))
+    if (tail.length === 0) return { outcome: 'upToDate', total: localCount }
+    // The append must start at the local next seq. A pure fast-forward tail
+    // already sits there; when accounting events on either side shifted the
+    // counts, renumber the tail and drag its internal seq refs along.
+    const startSeq = Number(tail[0]?.seq)
+    if (!Number.isFinite(startSeq)) {
+      return { outcome: 'conflict', reason: '包内事件缺少有效序号，未改动本机' }
+    }
+    const delta = localCount - startSeq
+    if (delta !== 0) renumberTail(tail, startSeq, delta)
     const invalid = invalidAppendTail(tail)
     if (invalid) {
       return { outcome: 'conflict', reason: `包内事件不可安全追加（${invalid}），未改动本机` }
@@ -1900,10 +2590,27 @@ export function apply(ctx, config = {}) {
       const audit = auditEventList(tail)
       if (audit.missing > 0) attachmentGap = { missing: audit.missing, total: audit.refs }
     }
+    // Land the model route on this machine's default model (0.9.0 · upstream
+    // 0.10.7 #11): one accounting event, excluded from lineage comparison and
+    // undo bookkeeping. `modelRoute: 'keep'` preserves the bundled route.
+    let modelRouted = false
+    if (options.modelRoute !== 'keep') {
+      const selection = currentModelSelection()
+      const last = lastModelSelection([...localEvents, ...tail])
+      if (selection && !modelSelectionEqual(last, selection)) {
+        tail.push(buildModelRouteEvent(selection, localCount + tail.length, Date.now()))
+        modelRouted = true
+      }
+    }
+    // 0.9.0 · upstream 0.10.4 (#5): a dangling developer/message headerSeq
+    // makes DSH reject the whole session at read time. The local prefix is
+    // append-only, so only tail events are (and can be) repaired here.
+    const candidate = [...local.events, ...tail]
+    const headerSeqCleared = repairDanglingHeaderSeq(candidate)
     // Constructing the candidate log with DSH's own Session validates every
     // event payload (the read path is stricter than the append path), so a
     // bundle cannot poison a readable session with a malformed known type.
-    const candidateError = await validateCandidateLog(local.header, [...local.events, ...tail], local.inheritedEventCount ?? 0)
+    const candidateError = await validateCandidateLog(local.header, candidate, local.inheritedEventCount ?? 0)
     if (candidateError !== null && candidateError !== undefined) {
       return { outcome: 'conflict', reason: `追加后无法通过 DSH 日志校验（${candidateError}），未改动本机` }
     }
@@ -1921,7 +2628,8 @@ export function apply(ctx, config = {}) {
       // and ownership acquisition. Never append against a stale count.
       const current = await writer.read()
       const currentEvents = Array.isArray(current.events) ? current.events : []
-      if (currentEvents.length !== localCount || firstLineageMismatch(currentEvents, bundleEvents, localCount) >= 0) {
+      const currentAlignment = alignContentLineage(currentEvents, bundleEvents, pairs)
+      if (currentEvents.length !== localCount || currentAlignment.divergedAt || currentAlignment.localExtra) {
         return { outcome: 'conflict', reason: '本机会话在导入过程中发生变化，已跳过' }
       }
       await writer.append(tail)
@@ -1932,11 +2640,11 @@ export function apply(ctx, config = {}) {
         // already visible the session was updated, so do not report a lie.
         const after = await writer.read()
         const afterEvents = Array.isArray(after.events) ? after.events : []
-        if (afterEvents.length !== bundleCount || firstLineageMismatch(afterEvents, bundleEvents, bundleCount) >= 0) {
+        if (afterEvents.length !== localCount + tail.length) {
           throw flushError
         }
       }
-      return { outcome: 'updated', appended: tail.length, total: bundleCount, rewritten, attachmentGap }
+      return { outcome: 'updated', appended: tail.length, total: localCount + tail.length, rewritten, attachmentGap, modelRouted, headerSeqCleared }
     } catch (error) {
       return { outcome: 'skipped', reason: `追加事件失败：${error instanceof Error ? error.message : String(error)}` }
     } finally {
@@ -2082,6 +2790,11 @@ export function apply(ctx, config = {}) {
       seeded: 0,
       ungrouped: 0,
       rewritten: 0,
+      modelRoutesAdjusted: 0,
+      developerHeaderSeqCleared: 0,
+      largeFilesRestored: 0,
+      largeFilesMissing: [],
+      pluginSetup: null,
       missingAttachments: 0,
       attachmentGaps: [],
       filesCopied: 0,
@@ -2146,6 +2859,9 @@ export function apply(ctx, config = {}) {
 
     const existing = new Set(snapshots.map((snapshot) => String(snapshot.header.id)))
     const attached = new Set()
+    // Event counts of sessions created by this import, for the persistent
+    // undo record (a session that grew afterwards must not be undone).
+    const sessionEventCounts = new Map()
     // Operator opt-out; default on, so a re-activated history updates without
     // extra clicks. The UI checkbox and the HTTP body both carry this flag.
     const mergeExisting = options.mergeExisting !== false
@@ -2223,6 +2939,8 @@ export function apply(ctx, config = {}) {
             report.eventsAppended += decision.appended
             report.updatedSessions.push({ id, appended: decision.appended, total: decision.total })
             report.rewritten += decision.rewritten
+            report.modelRoutesAdjusted += decision.modelRouted ? 1 : 0
+            report.developerHeaderSeqCleared += decision.headerSeqCleared ?? 0
             if (decision.attachmentGap) {
               report.missingAttachments += 1
               report.attachmentGaps.push({ id, ...decision.attachmentGap })
@@ -2282,6 +3000,17 @@ export function apply(ctx, config = {}) {
           }
           report.rewritten += stats.count
         }
+        // 0.9.0 · upstream 0.10.4 (#5): a dangling developer/message headerSeq
+        // makes DSH reject the whole session at read time — drop just the
+        // field on every import path, keep the message.
+        report.developerHeaderSeqCleared += repairDanglingHeaderSeq(events)
+        // 0.9.0 · upstream 0.10.7 (#11): land the model route on this
+        // machine's default model so a continued chat authenticates here
+        // instead of chasing the old machine's provider.
+        if (options.modelRoute !== 'keep') {
+          const selection = currentModelSelection()
+          if (selection && ensureModelRoute(events, selection)) report.modelRoutesAdjusted += 1
+        }
         // Cross-format bundles: DSH 0.3 refuses a log whose event payloads do
         // not validate under the current Session constructor. Probe the exact
         // candidate before creating anything, and skip the session on failure
@@ -2310,6 +3039,7 @@ export function apply(ctx, config = {}) {
         if (seeded) report.seeded += 1
         existing.add(id)
         createdSessions.add(id)
+        sessionEventCounts.set(id, events.length)
         report.sessionsImported += 1
         report.importedSessions.push(id)
 
@@ -2353,6 +3083,12 @@ export function apply(ctx, config = {}) {
         const source = join(dir, 'files', safeName(entry.source.id))
         if (!(await pathExists(source))) continue
         try {
+          // 0.9.0 · upstream 0.10.9 (#14): a copy pair whose real paths
+          // contain one another would recurse into its own destination.
+          if (await pathsIntersect(entry.target, source)) {
+            report.fileSkips.push({ path: entry.target, reason: '目标目录与包内来源互含，已跳过文件复制（防递归）' })
+            continue
+          }
           const items = await fsp.readdir(entry.target)
           if (items.length > 0 && !options.overwriteFiles) {
             report.fileSkips.push({ path: entry.target, reason: '目标目录非空，已跳过文件复制' })
@@ -2366,6 +3102,53 @@ export function apply(ctx, config = {}) {
       }
     }
 
+    // 0.9.0 · upstream 0.10.2: oversized files never rode in the archive —
+    // they were staged beside the bundle (`.large/`) with a manifest. Put
+    // them back into their projects from there when present.
+    if (options.includeFiles && (await pathExists(join(dir, 'large-files.json')))) {
+      try {
+        const largeIndex = JSON.parse(await fsp.readFile(join(dir, 'large-files.json'), 'utf8'))
+        const largeRoot =
+          options.largeDir && String(options.largeDir).trim()
+            ? resolve(String(options.largeDir))
+            : isZipPath(sourcePath)
+              ? `${sourcePath.replace(/\.zip$/i, '')}.large`
+              : `${trimSep(sourcePath)}.large`
+        for (const item of Array.isArray(largeIndex?.entries) ? largeIndex.entries : []) {
+          const workspaceId = String(item.workspaceId ?? '')
+          const relative = String(item.path ?? '')
+          const targetEntry = created.find((entry) => String(entry.source.id) === workspaceId)
+          if (!isSafePathSegment(workspaceId) || !relative || !targetEntry) {
+            report.largeFilesMissing.push({ ...item, reason: '清单项无对应项目，无法还原' })
+            continue
+          }
+          let from
+          let to
+          try {
+            from = safeJoinUnder(join(largeRoot, 'files', safeName(workspaceId)), relative)
+            to = safeJoinUnder(targetEntry.target, relative)
+          } catch {
+            report.largeFilesMissing.push({ ...item, reason: '清单路径非法，已跳过' })
+            continue
+          }
+          if (!(await pathExists(from))) {
+            report.largeFilesMissing.push({ ...item, reason: `未在 .large/ 中找到（期望位置：${from}）` })
+            continue
+          }
+          await retryFs(() => fsp.mkdir(dirname(to), { recursive: true }), 'large-mkdir')
+          await retryFs(() => fsp.copyFile(from, to), 'large-copy')
+          report.largeFilesRestored += 1
+        }
+        if (report.largeFilesMissing.length > 0) {
+          report.warnings.push(
+            `${report.largeFilesMissing.length} 个超大文件未还原（未随包或 .large/ 缺失）：把文件按 large-files.json 里的期望位置放好后重新导入，或手工拷入目标项目。`,
+          )
+        }
+      } catch (error) {
+        report.warnings.push(`超大文件清单处理失败：${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
+
     if (options.includeAttachments && (await pathExists(join(dir, 'attachments')))) {
       try {
         await fsp.cp(join(dir, 'attachments'), join(dshHome(), 'attachments'), { recursive: true, force: true })
@@ -2373,6 +3156,25 @@ export function apply(ctx, config = {}) {
       } catch (error) {
         report.warnings.push(`复制附件失败：${error instanceof Error ? error.message : String(error)}`)
       }
+    }
+
+    // 0.9.0 · upstream 0.6.0: a bundle with a plugin manifest can leave one
+    // setup conversation listing the install commands (text only — nothing is
+    // installed without the operator).
+    if (options.pluginSetup === true && (await pathExists(join(dir, 'plugins.json')))) {
+      try {
+        report.pluginSetup = await createPluginSetupSession(dir)
+      } catch (error) {
+        report.warnings.push(`插件安装会话创建失败：${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
+
+    // 0.9.0 · upstream 0.7.0: persist what this import created so "undo"
+    // survives a restart; sessions continued since are protected by counts.
+    try {
+      await writeLastImportRecord(sourcePath, report, sessionEventCounts)
+    } catch (error) {
+      report.warnings.push(`撤销记录写入失败（导入结果不受影响，仅「撤销上一次导入」不可用）：${error instanceof Error ? error.message : String(error)}`)
     }
 
     task.done += 1
@@ -2512,6 +3314,10 @@ export function apply(ctx, config = {}) {
         sendJson(res, 200, await rollback(await readJson(req)))
         return
       }
+      if (req.method === 'GET' && route === '/last-import') {
+        sendJson(res, 200, await lastImportView())
+        return
+      }
       if (req.method === 'POST' && route === '/cleanup') {
         sendJson(res, 200, await cleanupWorkspaces(await readJson(req)))
         return
@@ -2596,6 +3402,15 @@ export function apply(ctx, config = {}) {
           bundlePath: { type: 'string', description: 'Existing bundle (folder or .zip); required when mode is update.' },
           includeFiles: { type: 'boolean', description: 'Also copy project files into the bundle (default false).' },
           includeAttachments: { type: 'boolean', description: 'Also copy ~/.dsh/attachments into the bundle (default false).' },
+          attachmentsMode: {
+            type: 'string',
+            enum: ['referenced', 'all'],
+            description: 'referenced (default) packs only the attachments the exported sessions reference; all copies the whole library.',
+          },
+          includePlugins: {
+            type: 'boolean',
+            description: 'Also record the source profile plugin list as plugins.json (records only, never installs). Default false; updates keep the bundle state.',
+          },
           workspaceIds: { type: 'array', items: { type: 'string' }, description: 'Restrict the export to these workspace ids; default all.' },
         },
         additionalProperties: false,
@@ -2621,6 +3436,8 @@ export function apply(ctx, config = {}) {
             seal: { type: 'object' },
             packed: { type: 'boolean' },
             zip: { type: 'object' },
+            largeFiles: { type: 'object' },
+            plugins: { type: 'integer' },
             warnings: { type: 'array', items: { type: 'string' } },
           },
         },
@@ -2641,6 +3458,10 @@ export function apply(ctx, config = {}) {
           bundlePath: typeof args.bundlePath === 'string' ? args.bundlePath : '',
           includeFiles: args.includeFiles === true,
           includeAttachments: args.includeAttachments === true,
+          attachmentsMode: args.attachmentsMode === 'all' ? 'all' : 'referenced',
+          // Omitted means "keep the bundle's own state" on update — mapping it
+          // to false would silently delete an existing plugins.json.
+          includePlugins: args.includePlugins === true ? true : args.includePlugins === false ? false : undefined,
           workspaceIds: Array.isArray(args.workspaceIds) ? args.workspaceIds.map(String) : undefined,
         }
         const task = startTask('export')
