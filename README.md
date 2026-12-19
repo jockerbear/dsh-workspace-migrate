@@ -18,7 +18,7 @@
 
 ```bash
 # 桌面端（推荐：Release 预构建包）
-dsh plugin --profile desktop add "https://github.com/jockerbear/dsh-workspace-migrate/releases/download/v0.9.0/dsh-workspace-migrate-0.9.0.tgz"
+dsh plugin --profile desktop add "https://github.com/jockerbear/dsh-workspace-migrate/releases/download/v0.9.1/dsh-workspace-migrate-0.9.1.tgz"
 
 # 或从仓库源码装
 dsh plugin --profile desktop add github:jockerbear/dsh-workspace-migrate

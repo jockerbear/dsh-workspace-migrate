@@ -2,6 +2,12 @@
 
 All notable changes to this project. Versions follow SemVer (`0.x`).
 
+## 0.9.1 — 2026-12-20
+
+### Fixed
+
+- **An update that omits the packaging flags keeps the bundle's own scope**: `includeFiles`, `includeAttachments` and `attachmentsMode` are now inherited from the target bundle's manifest when the caller does not state them — the same rule `includePlugins` already followed. Previously an omitted flag was coerced to `false`, so `mode=update` silently stripped `files/` and `attachments/` that were already inside the bundle and a later restore lost those project files. An explicit `true`/`false` still wins.
+
 ## 0.9.0 — 2026-12-19
 
 ### Added
