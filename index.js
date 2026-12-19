@@ -1155,6 +1155,7 @@ export function apply(ctx, config = {}) {
     let finalZip = null
     let previousState = null
     let bundleWorkspaceIds = null
+    let bundleOptions = null
     if (updating) {
       const target = resolve(String(options.bundlePath))
       // Friendly failure before any read/write: a moved or mistyped path used
@@ -1174,6 +1175,7 @@ export function apply(ctx, config = {}) {
         if (Number(manifest.schema) > BUNDLE_SCHEMA) {
           throw new Error(`迁移包结构版本 ${manifest.schema} 高于插件支持的 ${BUNDLE_SCHEMA}`)
         }
+        bundleOptions = manifest.options ?? null
         const stateText = await zipReadEntry(target, 'state.json')
         if (!stateText) throw new Error('这个迁移包没有增量状态（可能是旧版本导出的），请先做一次完整导出')
         previousState = JSON.parse(stateText.toString('utf8'))
@@ -1192,7 +1194,7 @@ export function apply(ctx, config = {}) {
         } else {
           dir = target
         }
-        await readManifest(dir)
+        bundleOptions = (await readManifest(dir)).options ?? null
         try {
           previousState = JSON.parse(await fsp.readFile(join(dir, 'state.json'), 'utf8'))
         } catch {
@@ -1213,6 +1215,21 @@ export function apply(ctx, config = {}) {
     } else {
       dir = join(outRoot, `dsh-migration-${stamp()}`)
     }
+
+    // 0.9.1 fix: an update that omits the packaging flags inherits the bundle's
+    // own scope (the same rule includePlugins already follows). Coercing an
+    // omitted flag to false used to silently strip files/ and attachments/
+    // that were already inside the bundle, so a later restore lost them.
+    if (updating) {
+      if (options.includeFiles === undefined) options.includeFiles = bundleOptions?.includeFiles === true
+      if (options.includeAttachments === undefined) options.includeAttachments = bundleOptions?.includeAttachments === true
+      if (options.attachmentsMode === undefined && (bundleOptions?.attachmentsMode === 'all' || bundleOptions?.attachmentsMode === 'referenced')) {
+        options.attachmentsMode = bundleOptions.attachmentsMode
+      }
+    }
+    options.includeFiles = options.includeFiles === true
+    options.includeAttachments = options.includeAttachments === true
+    if (options.attachmentsMode !== 'all' && options.attachmentsMode !== 'referenced') options.attachmentsMode = 'referenced'
 
     // Fork patch P1: a dry run must not touch the filesystem or the live
     // library — skip the flush, the mkdir, and every write below.
@@ -3400,12 +3417,19 @@ export function apply(ctx, config = {}) {
           },
           mode: { type: 'string', enum: ['full', 'update'], description: 'full creates a new bundle; update refreshes bundlePath in place.' },
           bundlePath: { type: 'string', description: 'Existing bundle (folder or .zip); required when mode is update.' },
-          includeFiles: { type: 'boolean', description: 'Also copy project files into the bundle (default false).' },
-          includeAttachments: { type: 'boolean', description: 'Also copy ~/.dsh/attachments into the bundle (default false).' },
+          includeFiles: {
+            type: 'boolean',
+            description: 'Also copy project files into the bundle (full export defaults false; update inherits the bundle’s own scope when omitted).',
+          },
+          includeAttachments: {
+            type: 'boolean',
+            description: 'Also copy ~/.dsh/attachments into the bundle (full export defaults false; update inherits the bundle’s own scope when omitted).',
+          },
           attachmentsMode: {
             type: 'string',
             enum: ['referenced', 'all'],
-            description: 'referenced (default) packs only the attachments the exported sessions reference; all copies the whole library.',
+            description:
+              'referenced packs only the attachments the exported sessions reference; all copies the whole library (full export defaults referenced; update inherits the bundle’s own scope when omitted).',
           },
           includePlugins: {
             type: 'boolean',
@@ -3456,9 +3480,13 @@ export function apply(ctx, config = {}) {
           outDir: typeof args.outDir === 'string' ? args.outDir : '',
           mode,
           bundlePath: typeof args.bundlePath === 'string' ? args.bundlePath : '',
-          includeFiles: args.includeFiles === true,
-          includeAttachments: args.includeAttachments === true,
-          attachmentsMode: args.attachmentsMode === 'all' ? 'all' : 'referenced',
+          // Omitted means "keep the bundle's own scope" on update — mapping it
+          // to false silently stripped files/ and attachments/ already in the
+          // bundle (0.9.1 fix; same rule as includePlugins below).
+          includeFiles: args.includeFiles === true ? true : args.includeFiles === false ? false : undefined,
+          includeAttachments: args.includeAttachments === true ? true : args.includeAttachments === false ? false : undefined,
+          attachmentsMode:
+            args.attachmentsMode === 'all' ? 'all' : args.attachmentsMode === 'referenced' ? 'referenced' : undefined,
           // Omitted means "keep the bundle's own state" on update — mapping it
           // to false would silently delete an existing plugins.json.
           includePlugins: args.includePlugins === true ? true : args.includePlugins === false ? false : undefined,
