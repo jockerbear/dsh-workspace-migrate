@@ -60,12 +60,14 @@ jobs:
         run: |
           set -euo pipefail
           cat > release-notes.md <<'EOF'
-          ## DSH 0.3.0 compatibility
+          ## Upstream 0.10.x borrowing (0.9.0)
 
-          - `engines.dsh` is now `^0.3.0-rc.1`.
-          - The fast-forward candidate probe uses `ctx.sessionData.create()` + `ctx.sessions.prepare(data, { mode: 'create' })`, the DSH 0.3 constructor contract.
-          - Event vocabulary updated to 0.3.0-rc.1 (`action-cards/decision`, `workspace-root/change`).
-          - Cross-format imports are probed before creation; logs the current build cannot read are skipped with a reason.
+          - **Model route lands on this machine's default model** (upstream 0.10.7 #11): imported and fast-forwarded sessions get one `model/selection` accounting event on the local `agentDefaultModel` selection, so a continued conversation authenticates here instead of the old machine's provider. `modelRoute: keep` preserves the bundled route; `tools/fix-session-model-route.mjs` repairs old imports offline.
+          - **Log hygiene** (upstream 0.10.7 #9/#10, 0.10.4 #5): placeholder system heads normalize to the legal `system-prompt` shape on every read path; a dangling `developer/message` `headerSeq` is dropped before writing instead of poisoning the session.
+          - **Content-based lineage** (upstream 0.10.5 #7 / 0.10.8 #13): `time` and accounting events no longer decide whether two logs forked; fast-forward tails renumber when counts drift and carry their seq references along.
+          - **ZIP64 + streaming IO and `.large/` oversize files** (upstream 0.10.7 #12 / 0.10.2): more than 65,535 entries pack fine; files beyond 4 GiB ride beside the bundle and restore automatically on import.
+          - **Referenced-only attachments, plugin manifest + setup conversation, persistent undo** (upstream 0.7.0 / 0.6.0): bundles carry only referenced blobs; `plugins.json` records the source profile without ever installing anything; undo survives a restart, moves into `~/.dsh/trash`, and refuses continued sessions.
+          - **One build spans DSH 0.2.x and 0.3.x** (upstream 0.10.6 engines shape). Client hardening: narrowed inject surface, polling reconnect with backoff, layout ellipsis (upstream 0.8.3 / 0.8.6 / 0.10.1).
           EOF
           {
             echo ""
