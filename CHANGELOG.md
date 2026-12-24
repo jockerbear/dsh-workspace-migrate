@@ -2,6 +2,19 @@
 
 All notable changes to this project. Versions follow SemVer (`0.x`).
 
+## 0.9.3 — 2026-12-25
+
+### Fixed
+
+- **Exports skip sync-drive cloud placeholders instead of dying on them.** A placeholder (`FILE_ATTRIBUTE_OFFLINE` / `RECALL_ON_*`) keeps only metadata on this machine — its bytes live in the cloud and may have been written by the other machine's DSH. Copying one either hydrates data nobody asked to download or fails outright with `UNKNOWN: unknown error, copyfile` while the cloud file provider is not running. One PowerShell pass now reads attributes only (never file bytes), prunes the directories exports never pack (`node_modules`, `.git`, `dist`, …) instead of flat `-Recurse`, and the skipped files are reported in a single warning next to the credential-file notice.
+- **Probe results are aligned and honest.** Relative keys are stripped from the probe's own `@@ROOT@@` marker case-insensitively; paths that cannot be aligned (8.3 short-name drift) are counted and warned about instead of failing open, and a partial listing (stderr from an unreadable subdirectory), a timeout or a non-zero exit degrades to an explicit warning that says the skip capability is reduced — exports keep their previous behavior rather than crashing.
+- **An incremental update never shrinks a bundle over a placeholder.** A file packed by an earlier export that is a placeholder now keeps its packaged copy (counted as unchanged, retained in `state.json`) instead of being deleted by the update cleanup pass, and the warning states that retained copies are kept.
+
+### Notes
+
+- The probe covers project files — the path where this failure lived. Attachments and session logs under a sync-drive DSH home are out of scope for now.
+- Regression coverage: 9 cloud-placeholder assertions (fresh skip, warning content, no hydration, local-again repack, update retention, unchanged accounting, fixture cleanup); 256 smoke assertions total, `migrate-govern.ps1 selftest` 132 items.
+
 ## 0.9.2 — 2026-12-24
 
 ### Fixed
