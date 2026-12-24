@@ -491,38 +491,87 @@ export function apply(ctx, config = {}) {
   const OFFLINE_ATTR_MASK = 0x441000 // OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS
 
   /**
-   * Relative paths (forward slashes) of placeholder files under `root`.
-   * Returns an empty Set when nothing is a placeholder, or `null` when the
-   * probe itself cannot run (the caller warns and keeps the old behavior).
-   * One PowerShell pass reads attributes only — reading attributes never
-   * hydrates a placeholder; only reading file bytes does.
+   * Probe `root` for placeholder files, pruning every directory exports never
+   * pack (`excludes`: node_modules, .git, dist, ...) - a flat -Recurse would
+   * enumerate them all and, past the timeout, silently lose the whole skip
+   * capability for the cost of one huge tree.
+   *
+   * PowerShell prints an `@@ROOT@@<path>` marker first (the resolved root it
+   * enumerated), then one full path per hit; attributes are all that is read -
+   * reading attributes never hydrates a placeholder, only reading bytes does.
+   * Relative keys are built by stripping that resolved prefix
+   * case-insensitively, and any line that does not start with it is counted
+   * and reported instead of silently mismatching (an 8.3 short name in the
+   * source path would otherwise fail open: neither skip nor warn).
+   *
+   * Returns `{ files: Set<relative>, warnings: string[] }`. `files` is empty
+   * when the probe cannot run; `warnings` says why (timeout, non-zero exit,
+   * stderr from a partially unreadable tree, unalignable paths) so the export
+   * can tell the operator the skip capability is degraded - PowerShell also
+   * reports non-terminating errors on stderr while exiting 0, so a "successful"
+   * run with stderr is a partial listing, not a full one.
    */
-  async function listOfflineFiles(root) {
-    if (platform() !== 'win32') return new Set()
+  async function listOfflineFiles(root, excludes) {
+    const warnings = []
+    if (platform() !== 'win32') return { files: new Set(), warnings }
     const psPath = String(root).replace(/'/g, "''")
+    const skipList = [...excludes].map((name) => `'${String(name).replace(/'/g, "''")}'`).join(',')
     const command = [
       '[Console]::OutputEncoding=[Text.Encoding]::UTF8',
       `$root=(Resolve-Path -LiteralPath '${psPath}').Path`,
-      `Get-ChildItem -LiteralPath $root -Recurse -File -Force | Where-Object { ([int]$_.Attributes -band ${OFFLINE_ATTR_MASK}) -ne 0 } | ForEach-Object { $_.FullName.Substring($root.Length).TrimStart('\\') }`,
-    ].join('; ')
+      `$skip=@(${skipList})`,
+      `$mask=${OFFLINE_ATTR_MASK}`,
+      'function Walk([string]$dir) {',
+      '  $items = Get-ChildItem -LiteralPath $dir -Force -ErrorAction Continue',
+      '  foreach ($it in $items) {',
+      '    if ($it.PSIsContainer) { if ($skip -notcontains $it.Name) { Walk $it.FullName } }',
+      '    elseif (([int]$it.Attributes -band $mask) -ne 0) { $it.FullName }',
+      '  }',
+      '}',
+      'Write-Output ("@@ROOT@@" + $root)',
+      'Walk $root',
+    ].join('\n')
+    let stdout = ''
+    let stderr = ''
     try {
-      const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], {
+      const result = await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], {
         timeout: 120_000,
         maxBuffer: 16 * 1024 * 1024,
         windowsHide: true,
       })
-      return new Set(
-        String(stdout)
-          .replace(/^\uFEFF/, '')
-          .split(/\r?\n/)
-          .filter(Boolean)
-          .map((line) => line.replace(/\\/g, '/')),
-      )
-    } catch {
-      return null
+      stdout = String(result.stdout ?? '')
+      stderr = String(result.stderr ?? '')
+    } catch (error) {
+      const reason = error && error.killed ? '超过 120 秒超时' : String(error?.message ?? error).slice(0, 200)
+      warnings.push(`云占位探测失败（${reason}），该项目本次未跳过云占位文件；若目录里确有占位件，复制可能仍会报错`)
+      return { files: new Set(), warnings }
     }
+    if (stderr.trim()) {
+      const first = stderr.trim().split(/\r?\n/)[0].slice(0, 160)
+      warnings.push(`云占位探测部分失败（${first}），未扫到的子目录不会被跳过`)
+    }
+    const lines = stdout.split(/\r?\n/).map((line) => (line.charCodeAt(0) === 0xfeff ? line.slice(1) : line))
+    const marker = lines.find((line) => line.startsWith('@@ROOT@@'))
+    const resolvedRoot = marker ? marker.slice('@@ROOT@@'.length).replace(/[\\/]+$/, '') : null
+    const prefixLower = resolvedRoot ? resolvedRoot.toLowerCase() : null
+    const files = new Set()
+    let misaligned = 0
+    for (const line of lines) {
+      if (!line || line.startsWith('@@ROOT@@')) continue
+      if (!prefixLower || !line.toLowerCase().startsWith(prefixLower)) {
+        misaligned += 1
+        continue
+      }
+      const relative = line.slice(resolvedRoot.length).replace(/^[\\/]+/, '').replace(/\\/g, '/')
+      if (relative) files.add(relative)
+    }
+    if (!resolvedRoot) {
+      warnings.push('云占位探测未返回根路径标记，结果不可对齐，本次未跳过云占位文件')
+    } else if (misaligned > 0) {
+      warnings.push(`${misaligned} 个占位路径与项目根对齐失败（疑似 8.3 短名差异），这些文件未参与跳过`)
+    }
+    return { files, warnings }
   }
-
   /** A filesystem-safe single path segment derived from a project title. */
   function safeSegment(value, fallback) {
     const clean = (input) =>
@@ -1638,12 +1687,11 @@ export function apply(ctx, config = {}) {
         continue
       }
       const dest = join(dir, 'files', safeName(workspace.id))
-      const offline = await listOfflineFiles(source)
-      if (offline === null) {
-        fileWarnings.push(
-          `云占位探测不可用（无法调用 PowerShell），项目「${workspace.title}」本次未跳过云占位文件`,
-        )
+      const probe = await listOfflineFiles(source, excludes)
+      for (const warning of probe.warnings) {
+        fileWarnings.push(`项目「${workspace.title}」：${warning}`)
       }
+      const offline = probe.files
       const current = await walkFiles(source, excludes, recordCredentialSkip, offline, recordOfflineSkip)
       const stageLarge = async (relative, info, reason) => {
         const from = join(source, relative)
@@ -1654,6 +1702,22 @@ export function apply(ctx, config = {}) {
       }
       if (updating) {
         const previousFiles = previousState.files?.[workspace.id] ?? {}
+        // A file an earlier export packed is a placeholder now: keep its
+        // packaged copy. Skipping must never shrink a bundle — the operator
+        // read "not packed", not "delete what you already have".
+        const keptOffline = new Set()
+        if (offline) {
+          for (const relative of offline) {
+            if (current.has(relative) || !previousFiles[relative]) continue
+            let keptTarget
+            try {
+              keptTarget = safeJoinUnder(dest, relative)
+            } catch {
+              continue
+            }
+            if (await pathExists(keptTarget)) keptOffline.add(relative)
+          }
+        }
         for (const [relative, info] of current) {
           const before = previousFiles[relative]
           let target
@@ -1684,6 +1748,12 @@ export function apply(ctx, config = {}) {
         }
         for (const relative of Object.keys(previousFiles)) {
           if (current.has(relative)) continue
+          if (keptOffline.has(relative)) {
+            // The packaged copy survives a placeholder transition; record it
+            // as unchanged instead of deleting it.
+            filesUnchanged += 1
+            continue
+          }
           // Fork audit fix (SEC-01): deletion keys come from the bundle's
           // state.json — refuse anything that would escape the bundle.
           let target
@@ -1696,6 +1766,9 @@ export function apply(ctx, config = {}) {
           await retryFs(() => fsp.rm(target, { force: true }), 'files-remove')
           filesRemoved += 1
         }
+        // Keep the retained copies in this round's state so the next update
+        // still tracks them instead of losing them from state.json.
+        for (const relative of keptOffline) current.set(relative, previousFiles[relative])
       } else {
         // Per-file copy (upstream 0.10.2): the old whole-tree cp could not
         // intercept oversized files before they entered the archive. walkFiles
@@ -1734,8 +1807,9 @@ export function apply(ctx, config = {}) {
     }
     if (offlineSkips.size > 0) {
       const sample = [...offlineSkips].slice(0, 3).join('、')
+      const keepNote = updating ? '；增量更新时包内已有的副本保留不删' : ''
       fileWarnings.push(
-        `${offlineSkips.size} 个云占位文件已跳过（本地只有元数据、内容在云端，不随迁移包）：${sample}${offlineSkips.size > 3 ? ' 等' : ''}。如需一并打包，先在同步盘客户端把这些文件下载到本地再导出。`,
+        `${offlineSkips.size} 个云占位文件已跳过（本地只有元数据、内容在云端，不随迁移包）：${sample}${offlineSkips.size > 3 ? ' 等' : ''}${keepNote}。如需一并打包，先在同步盘客户端把这些文件下载到本地再导出。`,
       )
     }
     if (updating) {
