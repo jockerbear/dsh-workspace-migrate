@@ -212,6 +212,38 @@ export function apply(ctx, config = {}) {
   }
 
   /**
+   * Resolve a live workspace's project directory across DSH storage versions.
+   * DSH 0.4 removed Workspace.path; the owning environment is authoritative
+   * there. Older releases keep path and have no environments registry, so
+   * fall back to that legacy field. Never invent a directory: callers must
+   * refuse destructive work when this returns null.
+   */
+  function workspaceDirectory(workspace) {
+    const environmentId = workspace?.defaultEnvironmentId
+    const environments = ctx.workspaceRegistry?.environments
+    if (environmentId != null && environments && typeof environments.mainDirectory === 'function') {
+      try {
+        const directory = environments.mainDirectory(environmentId)
+        if (typeof directory === 'string' && directory.trim()) return directory
+      } catch {
+        /* environment unavailable; a legacy workspace.path can still be valid */
+      }
+    }
+    if (typeof workspace?.path === 'string' && workspace.path.trim()) return workspace.path
+    return null
+  }
+
+  /** Normalize the source path recorded in a bundle (0.9.1 on DSH 0.4 omitted it). */
+  function bundledWorkspacePath(workspace) {
+    return workspace && typeof workspace.path === 'string' ? workspace.path.trim() : ''
+  }
+
+  function unresolvedWorkspaceWarning(workspace) {
+    const label = workspace.title || String(workspace.id || '未命名')
+    return `无法解析工作区「${label}」的项目目录；该项目不会写入源路径，项目文件也无法导出`
+  }
+
+  /**
    * Retry a filesystem op briefly: sync-drive clients and antivirus scanners
    * routinely hold just-written files for a moment (EBUSY/EPERM/EIO), which
    * must not fail a finished export. Non-transient errors still throw fast.
@@ -818,7 +850,7 @@ export function apply(ctx, config = {}) {
     const home = dshHome()
     const workspaces = ctx.workspaceRegistry.list().map((workspace) => ({
       id: workspace.id,
-      path: workspace.path,
+      path: workspaceDirectory(workspace),
       title: workspace.title,
       createdAt: workspace.createdAt,
       sessionIds: [...workspace.sessionIds].map(String),
@@ -892,7 +924,7 @@ export function apply(ctx, config = {}) {
       const doc = JSON.parse(await fsp.readFile(join(dir, 'workspaces.json'), 'utf8'))
       workspaces = (doc.workspaces ?? []).map((workspace) => ({
         id: workspace.id,
-        path: workspace.path,
+        path: bundledWorkspacePath(workspace),
         title: workspace.title,
         sessions: Array.isArray(workspace.sessionIds) ? workspace.sessionIds.length : 0,
         hasFiles: true,
@@ -1313,6 +1345,9 @@ export function apply(ctx, config = {}) {
         }
       }
       const planWarnings = []
+      for (const workspace of selected) {
+        if (!workspaceDirectory(workspace)) planWarnings.push(unresolvedWorkspaceWarning(workspace))
+      }
       if (sessionsUnexported.length > 0) {
         planWarnings.push(`${sessionsUnexported.length} 个会话不在导出范围（详见 sessionsUnexported），确认后仍可继续`)
       }
@@ -1453,12 +1488,17 @@ export function apply(ctx, config = {}) {
     }
 
     const sets = await readRegistrySets(home)
+    const workspaceDirs = new Map(selected.map((workspace) => [String(workspace.id), workspaceDirectory(workspace)]))
+    const fileWarnings = []
+    for (const workspace of selected) {
+      if (!workspaceDirs.get(String(workspace.id))) fileWarnings.push(unresolvedWorkspaceWarning(workspace))
+    }
     const workspaceDoc = {
       version: 1,
       order: selected.map((workspace) => String(workspace.id)),
       workspaces: selected.map((workspace) => ({
         id: String(workspace.id),
-        path: workspace.path,
+        path: workspaceDirs.get(String(workspace.id)) ?? null,
         title: workspace.title,
         createdAt: workspace.createdAt ?? null,
         sessionIds: [...workspace.sessionIds].map(String).filter((id) => includedIds.has(id)),
@@ -1468,7 +1508,6 @@ export function apply(ctx, config = {}) {
     }
     await retryFs(() => fsp.writeFile(join(dir, 'workspaces.json'), JSON.stringify(workspaceDoc, null, 2)), 'workspaces.json')
 
-    const fileWarnings = []
     // Guard against packaging the bundle into itself: compare against the
     // FINAL destination (zip location or folder bundle), never the staging
     // dir, on real paths so junctions/case/trailing seps cannot slip past.
@@ -1490,7 +1529,12 @@ export function apply(ctx, config = {}) {
     const recordCredentialSkip = (relative) => credentialSkips.add(String(relative))
     for (const workspace of selected) {
       if (!options.includeFiles) break
-      const source = workspace.path
+      const source = workspaceDirs.get(String(workspace.id))
+      if (!source) {
+        // Unresolved directories were already reported in fileWarnings.
+        task.done += 1
+        continue
+      }
       if (!(await pathExists(source))) {
         fileWarnings.push(`跳过不存在的项目目录：${workspace.title}（${source}）`)
         task.done += 1
@@ -2254,7 +2298,12 @@ export function apply(ctx, config = {}) {
       try {
         const entity = typeof ctx.workspaceRegistry.get === 'function' ? ctx.workspaceRegistry.get(id) : undefined
         if (entity) {
-          manifest.workspaces.push({ id, path: entity.path, title: entity.title, sessionIds: [...entity.sessionIds].map(String) })
+          manifest.workspaces.push({
+            id,
+            path: workspaceDirectory(entity),
+            title: entity.title,
+            sessionIds: [...entity.sessionIds].map(String),
+          })
           trashMade = true
         }
         result.workspaces.push({ id, removed: await ctx.workspaceRegistry.delete(id) })
@@ -2305,19 +2354,26 @@ export function apply(ctx, config = {}) {
   async function cleanupWorkspaces(payload) {
     const only = Array.isArray(payload.workspaceIds) ? payload.workspaceIds.map(String) : null
     const removed = []
+    const skipped = []
     for (const workspace of ctx.workspaceRegistry.list()) {
       const id = String(workspace.id)
       if (only && !only.includes(id)) continue
       // Only registrations that point at nothing and hold nothing are safe to drop.
       if (workspace.sessionIds.length > 0) continue
-      if (await pathExists(workspace.path)) continue
+      const directory = workspaceDirectory(workspace)
+      if (!directory) {
+        // An unreadable registry shape is not proof that the directory is gone.
+        skipped.push({ id, path: null, reason: '无法解析项目目录，为避免误删已跳过清理' })
+        continue
+      }
+      if (await pathExists(directory)) continue
       try {
-        removed.push({ id, path: workspace.path, removed: await ctx.workspaceRegistry.delete(id) })
+        removed.push({ id, path: directory, removed: await ctx.workspaceRegistry.delete(id) })
       } catch (error) {
-        removed.push({ id, path: workspace.path, error: error instanceof Error ? error.message : String(error) })
+        removed.push({ id, path: directory, error: error instanceof Error ? error.message : String(error) })
       }
     }
-    return { removed }
+    return { removed, skipped }
   }
 
   // ── attachment audit ─────────────────────────────────────────────────────
@@ -2755,14 +2811,16 @@ export function apply(ctx, config = {}) {
     const targets = []
     const usedTargets = new Set()
     for (const workspace of workspaceDoc.workspaces ?? []) {
-      const explicit = Object.prototype.hasOwnProperty.call(remapInput, workspace.path)
-        ? String(remapInput[workspace.path] ?? '').trim()
-        : ''
+      const sourcePath = bundledWorkspacePath(workspace)
+      const explicit =
+        sourcePath && Object.prototype.hasOwnProperty.call(remapInput, sourcePath)
+          ? String(remapInput[sourcePath] ?? '').trim()
+          : ''
       let target
       if (explicit) {
         target = resolve(normalizeTargetPath(explicit))
       } else if (rootDir) {
-        const base = safeSegment(workspace.title || basename(workspace.path), workspace.id)
+        const base = safeSegment(workspace.title || (sourcePath ? basename(sourcePath) : ''), workspace.id)
         let candidate = join(rootDir, base)
         let suffix = 2
         while (usedTargets.has(normalKey(candidate))) {
@@ -2770,6 +2828,10 @@ export function apply(ctx, config = {}) {
           suffix += 1
         }
         target = candidate
+      } else if (!sourcePath) {
+        throw new Error(
+          `迁移包未记录项目「${workspace.title || workspace.id}」的原始路径；请填写「新根目录」（rootDir），将按项目标题恢复`,
+        )
       } else {
         // Fork audit fix (SEC-02): the bundled workspace.path is data from the
         // bundle, not a decision by this machine's operator. Writing there by
@@ -2778,12 +2840,12 @@ export function apply(ctx, config = {}) {
         throw new Error('未指定导入目标：请填写「新根目录」（rootDir）或为每个项目提供显式目标（remap），拒绝默认写入迁移包内记录的原始路径')
       }
       usedTargets.add(normalKey(target))
-      targets.push({ source: workspace, target })
+      targets.push({ source: { ...workspace, path: sourcePath }, target })
     }
 
     const pairs = []
     for (const entry of targets) {
-      if (entry.source.path === entry.target) continue
+      if (!entry.source.path || entry.source.path === entry.target) continue
       pairs.push({ from: entry.source.path, to: entry.target })
     }
     for (const [from, to] of Object.entries(remapInput)) {
@@ -2854,7 +2916,12 @@ export function apply(ctx, config = {}) {
         }
         created.push({ source: entry.source, entity, target: entry.target })
         if (!preExisting.has(String(entity.id))) createdWorkspaces.add(String(entity.id))
-        report.workspaces.push({ id: String(entity.id), path: entry.target, title: entity.title, from: entry.source.path })
+        report.workspaces.push({
+          id: String(entity.id),
+          path: entry.target,
+          title: entity.title,
+          from: entry.source.path || null,
+        })
       } catch (error) {
         report.warnings.push(
           `项目「${entry.source.title}」创建失败：${error instanceof Error ? error.message : String(error)}`,

@@ -674,7 +674,8 @@ window.__ModuleLoader__.load({
         try {
           const result = await api.post('/cleanup', {})
           const removed = (result.removed || []).filter((entry) => entry.removed).length
-          setCleanupNote(`${t('cleaned')} ${removed}`)
+          const skipped = (result.skipped || []).length
+          setCleanupNote(skipped > 0 ? `${t('cleaned')} ${removed} · ${t('cleanupSkipped')} ${skipped}` : `${t('cleaned')} ${removed}`)
           reload()
         } catch (error) {
           setCleanupNote(errText(error, t))
@@ -938,7 +939,11 @@ window.__ModuleLoader__.load({
           trimmed.startsWith('/') || (trimmed.includes('/') && !trimmed.includes('\\')) ? '/' : targetSeparator
         const next = {}
         for (const workspace of (snapshot && snapshot.workspaces) || []) {
-          const name = String(workspace.title || workspace.path)
+          // Bundles exported by 0.9.1 on DSH 0.4 lost the source path. Those
+          // projects have no per-row remap key: the import root restores them
+          // by title (and the backend reports the missing source explicitly).
+          if (!workspace.path) continue
+          const name = String(workspace.title || workspace.path || workspace.id || '')
             .replace(/[\\/:*?"<>|]/g, ' ')
             .trim()
           next[workspace.path] = trimmed ? `${trimmed}${separator}${name}` : ''
@@ -1180,29 +1185,37 @@ window.__ModuleLoader__.load({
                     h('span', { style: C.rowTitle, title: workspace.title }, workspace.title),
                     h('span', { style: C.badge }, `${workspace.sessions} ${t('sessionCount')} · ${fmtBytes(workspace.bytes || 0)}`),
                   ),
-                  h('div', { style: C.mono, title: `${t('from')}: ${workspace.path}` }, `${t('from')}: ${workspace.path}`),
-                  h(
-                    'div',
-                    { style: { display: 'flex', gap: 8 } },
-                    h('input', {
-                      style: C.input,
-                      value: remap[workspace.path] ?? '',
-                      placeholder: workspace.path,
-                      onChange: (event) => setRemap({ ...remap, [workspace.path]: event.target.value }),
-                      spellCheck: false,
-                    }),
-                    h(
-                      'button',
-                      {
-                        style: C.button,
-                        onClick: async () => {
-                          const dir = await pickDir()
-                          if (dir) setRemap({ ...remap, [workspace.path]: dir })
-                        },
-                      },
-                      t('chooseRoot'),
-                    ),
-                  ),
+                  workspace.path
+                    ? h(
+                        'div',
+                        { style: C.mono, title: `${t('from')}: ${workspace.path}` },
+                        `${t('from')}: ${workspace.path}`,
+                      )
+                    : h('div', { style: C.hint }, t('sourcePathMissing')),
+                  workspace.path
+                    ? h(
+                        'div',
+                        { style: { display: 'flex', gap: 8 } },
+                        h('input', {
+                          style: C.input,
+                          value: remap[workspace.path] ?? '',
+                          placeholder: workspace.path,
+                          onChange: (event) => setRemap({ ...remap, [workspace.path]: event.target.value }),
+                          spellCheck: false,
+                        }),
+                        h(
+                          'button',
+                          {
+                            style: C.button,
+                            onClick: async () => {
+                              const dir = await pickDir()
+                              if (dir) setRemap({ ...remap, [workspace.path]: dir })
+                            },
+                          },
+                          t('chooseRoot'),
+                        ),
+                      )
+                    : null,
                 ),
               ),
             )
