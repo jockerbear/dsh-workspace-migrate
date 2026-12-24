@@ -7,8 +7,9 @@ All notable changes to this project. Versions follow SemVer (`0.x`).
 ### Fixed
 
 - **DSH 0.4.0 workspace compatibility.** DSH 0.4 removed `Workspace.path`; inventory, export (`workspaces.json` + project files), undo snapshots and stale-project cleanup now resolve a live workspace's directory through `ctx.workspaceRegistry.environments.mainDirectory(workspace.defaultEnvironmentId)`. Older DSH releases keep using their `workspace.path` field as a fallback.
-- **Unresolvable directories never cause silent file loss or mistaken cleanup.** Export warns instead of writing a fake path or pretending project files were copied; stale-project cleanup skips unresolved registrations rather than treating them as missing directories.
-- **Bundles made by 0.9.1 on DSH 0.4 remain importable.** When `workspaces.json` has no `path`, import restores the project under the chosen root using its title (or id), refuses to proceed without a root, and never uses an empty key for per-project path remapping. The import page explains why those rows have no editable source path.
+- **Unresolvable directories never cause silent file loss or mistaken cleanup.** Export warns instead of writing a fake path or pretending project files were copied. Stale-project cleanup only deletes after `ENOENT`/`ENOTDIR` proves the directory is gone; unresolved environments, permission errors and temporarily unreachable drives are skipped and reported.
+- **Bundles made by 0.9.1 on DSH 0.4 remain importable.** When `workspaces.json` has no `path`, import restores the project under the chosen root using its title (or a sanitized id), refuses to proceed without a root, and never uses an empty key for per-project path remapping. Member sessions are reattached from the bundled `sessionIds`; their old `cwd` is recovered from manifest metadata so the session header and content can be rewritten. The import page explains why those rows have no editable source path.
+- **Project destinations stay distinct.** Explicit mappings that send two projects to the same directory are refused before anything is created; title-derived collisions (including from mixed legacy/pathless bundles) get `-2`, `-3`, … suffixes consistently in the client and Host.
 
 ### Compatibility
 

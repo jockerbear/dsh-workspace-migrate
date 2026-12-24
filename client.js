@@ -938,14 +938,31 @@ window.__ModuleLoader__.load({
         const separator =
           trimmed.startsWith('/') || (trimmed.includes('/') && !trimmed.includes('\\')) ? '/' : targetSeparator
         const next = {}
+        const usedNames = new Set()
         for (const workspace of (snapshot && snapshot.workspaces) || []) {
           // Bundles exported by 0.9.1 on DSH 0.4 lost the source path. Those
           // projects have no per-row remap key: the import root restores them
           // by title (and the backend reports the missing source explicitly).
           if (!workspace.path) continue
-          const name = String(workspace.title || workspace.path || workspace.id || '')
-            .replace(/[\\/:*?"<>|]/g, ' ')
-            .trim()
+          const cleanName = (input) =>
+            String(input ?? '')
+              .replace(/[\\/:*?"<>|\x00-\x1f]/g, ' ')
+              .replace(/\s+/g, ' ')
+              .trim()
+              .replace(/[. ]+$/g, '')
+              .slice(0, 80)
+          const pathLeaf = String(workspace.path)
+            .split(/[\\/]/)
+            .filter(Boolean)
+            .pop() || ''
+          const base = cleanName(workspace.title || pathLeaf) || cleanName(workspace.id) || 'workspace'
+          let name = base
+          let suffix = 2
+          while (usedNames.has(name.toLowerCase())) {
+            name = `${base}-${suffix}`
+            suffix += 1
+          }
+          usedNames.add(name.toLowerCase())
           next[workspace.path] = trimmed ? `${trimmed}${separator}${name}` : ''
         }
         return next

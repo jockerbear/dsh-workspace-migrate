@@ -212,6 +212,21 @@ export function apply(ctx, config = {}) {
   }
 
   /**
+   * Distinguish a definitely absent path from one we merely cannot inspect
+   * (disconnected network drive, EACCES, transient EBUSY/EIO). Destructive
+   * cleanup may only act on the former.
+   */
+  async function pathPresence(path) {
+    try {
+      await fsp.access(path)
+      return 'present'
+    } catch (error) {
+      const code = error && typeof error === 'object' ? error.code : null
+      return code === 'ENOENT' || code === 'ENOTDIR' ? 'missing' : 'unknown'
+    }
+  }
+
+  /**
    * Resolve a live workspace's project directory across DSH storage versions.
    * DSH 0.4 removed Workspace.path; the owning environment is authoritative
    * there. Older releases keep path and have no environments registry, so
@@ -456,12 +471,18 @@ export function apply(ctx, config = {}) {
 
   /** A filesystem-safe single path segment derived from a project title. */
   function safeSegment(value, fallback) {
-    const cleaned = String(value ?? '')
+    const clean = (input) =>
+      String(input ?? '')
       .replace(/[\\/:*?"<>|\x00-\x1f]/g, ' ')
       .replace(/\s+/g, ' ')
       .trim()
       .replace(/[. ]+$/g, '')
-    return cleaned.length > 0 ? cleaned.slice(0, 80) : String(fallback ?? 'workspace')
+    const preferred = clean(value).slice(0, 80)
+    if (preferred.length > 0 && preferred !== '.' && preferred !== '..') return preferred
+    // The fallback (often a bundle-supplied workspace id) is untrusted too:
+    // sanitize it with the same rules instead of passing it through verbatim.
+    const backup = clean(fallback).slice(0, 80)
+    return backup.length > 0 && backup !== '.' && backup !== '..' ? backup : 'workspace'
   }
 
   /**
@@ -2366,7 +2387,14 @@ export function apply(ctx, config = {}) {
         skipped.push({ id, path: null, reason: '无法解析项目目录，为避免误删已跳过清理' })
         continue
       }
-      if (await pathExists(directory)) continue
+      const presence = await pathPresence(directory)
+      if (presence === 'present') continue
+      if (presence === 'unknown') {
+        // A permission error or temporarily unreachable drive is not proof
+        // that the project is gone; keep the registration and report why.
+        skipped.push({ id, path: directory, reason: '无法确认项目目录是否存在（访问异常），已跳过清理' })
+        continue
+      }
       try {
         removed.push({ id, path: directory, removed: await ctx.workspaceRegistry.delete(id) })
       } catch (error) {
@@ -2808,50 +2836,117 @@ export function apply(ctx, config = {}) {
 
     // Resolve one target directory per bundled project: an explicit per-project
     // mapping wins, then <rootDir>/<project title>, then the original path.
+    // Reserve every explicit target first, so a derived title can never
+    // shadow a project the operator mapped deliberately.
     const targets = []
     const usedTargets = new Set()
+    const explicitOwners = new Map()
     for (const workspace of workspaceDoc.workspaces ?? []) {
       const sourcePath = bundledWorkspacePath(workspace)
       const explicit =
         sourcePath && Object.prototype.hasOwnProperty.call(remapInput, sourcePath)
           ? String(remapInput[sourcePath] ?? '').trim()
           : ''
-      let target
-      if (explicit) {
-        target = resolve(normalizeTargetPath(explicit))
-      } else if (rootDir) {
-        const base = safeSegment(workspace.title || (sourcePath ? basename(sourcePath) : ''), workspace.id)
+      if (!explicit) {
+        targets.push({ source: { ...workspace, path: sourcePath }, target: null, explicit: false })
+        continue
+      }
+      const target = resolve(normalizeTargetPath(explicit))
+      const key = normalKey(target)
+      const label = workspace.title || String(workspace.id || '未命名')
+      if (explicitOwners.has(key)) {
+        throw new Error(`多个项目映射到同一目标目录：${target}（${explicitOwners.get(key)}、${label}）；请为它们选择不同目录`)
+      }
+      explicitOwners.set(key, label)
+      usedTargets.add(key)
+      targets.push({ source: { ...workspace, path: sourcePath }, target, explicit: true })
+    }
+    if (rootDir) {
+      const rootKey = normalKey(resolve(rootDir))
+      const rootPrefix = rootKey.endsWith(sep) ? rootKey : rootKey + sep
+      for (const entry of targets) {
+        if (entry.explicit) continue
+        const base = safeSegment(entry.source.title || (entry.source.path ? basename(entry.source.path) : ''), entry.source.id)
         let candidate = join(rootDir, base)
         let suffix = 2
         while (usedTargets.has(normalKey(candidate))) {
           candidate = join(rootDir, `${base}-${suffix}`)
           suffix += 1
         }
-        target = candidate
-      } else if (!sourcePath) {
-        throw new Error(
-          `迁移包未记录项目「${workspace.title || workspace.id}」的原始路径；请填写「新根目录」（rootDir），将按项目标题恢复`,
-        )
-      } else {
+        const key = normalKey(resolve(candidate))
+        if (!key.startsWith(rootPrefix)) throw new Error(`派生目标越出导入根目录：${candidate}`)
+        usedTargets.add(key)
+        entry.target = candidate
+      }
+    } else {
+      for (const entry of targets) {
+        if (entry.explicit) continue
+        if (!entry.source.path) {
+          throw new Error(
+            `迁移包未记录项目「${entry.source.title || entry.source.id}」的原始路径；请填写「新根目录」（rootDir），将按项目标题恢复`,
+          )
+        }
         // Fork audit fix (SEC-02): the bundled workspace.path is data from the
         // bundle, not a decision by this machine's operator. Writing there by
         // default let a crafted bundle choose any destination. Require the
         // operator to name a new root (or explicit per-project targets) instead.
         throw new Error('未指定导入目标：请填写「新根目录」（rootDir）或为每个项目提供显式目标（remap），拒绝默认写入迁移包内记录的原始路径')
       }
-      usedTargets.add(normalKey(target))
-      targets.push({ source: { ...workspace, path: sourcePath }, target })
     }
 
     const pairs = []
+    const pairKeys = new Set()
+    const addPair = (from, to) => {
+      if (!from || !to) return
+      const key = normalKey(trimSep(from))
+      if (pairKeys.has(key)) return
+      pairKeys.add(key)
+      pairs.push({ from: String(from), to: String(to) })
+    }
+    const manifestSessions = Array.isArray(manifest.sessions) ? manifest.sessions : []
     for (const entry of targets) {
-      if (!entry.source.path || entry.source.path === entry.target) continue
-      pairs.push({ from: entry.source.path, to: entry.target })
+      if (entry.source.path) {
+        if (entry.source.path !== entry.target) addPair(entry.source.path, entry.target)
+        continue
+      }
+      // 0.9.1 on DSH 0.4 omitted the workspace path, but its member sessions
+      // still carry the old cwd. Recover topmost cwd roots so headers and
+      // content can be rewritten to the title-derived target. Never infer a
+      // mapping for a filesystem root (drive root / "/") from untrusted data.
+      const memberIds = new Set((entry.source.sessionIds ?? []).map(String))
+      const cwds = []
+      for (const meta of manifestSessions) {
+        if (!memberIds.has(String(meta.id)) || typeof meta.cwd !== 'string') continue
+        const cwd = meta.cwd.trim()
+        if (!cwd) continue
+        const trimmed = trimSep(cwd)
+        const absolute = /^[A-Za-z]:[\\/]/.test(cwd) || cwd.startsWith('/') || cwd.startsWith('\\\\')
+        const rootOnly = /^[A-Za-z]:$/.test(trimmed) || trimmed === ''
+        if (absolute && !rootOnly && !cwds.includes(cwd)) cwds.push(cwd)
+      }
+      cwds.sort((a, b) => a.length - b.length)
+      const roots = []
+      for (const cwd of cwds) {
+        const key = normalKey(trimSep(cwd))
+        if (
+          roots.some((root) => {
+            const rootKey = normalKey(trimSep(root))
+            return key === rootKey || key.startsWith(rootKey + '\\') || key.startsWith(rootKey + '/')
+          })
+        ) {
+          continue
+        }
+        roots.push(cwd)
+      }
+      for (const from of roots) {
+        if (normalKey(trimSep(from)) === normalKey(trimSep(entry.target))) continue
+        addPair(from, entry.target)
+      }
     }
     for (const [from, to] of Object.entries(remapInput)) {
       if (!from || !to || String(from).trim() === String(to).trim()) continue
-      if (targets.some((entry) => normalKey(entry.source.path) === normalKey(from))) continue
-      pairs.push({ from: String(from), to: String(to) })
+      if (targets.some((entry) => entry.source.path && normalKey(entry.source.path) === normalKey(from))) continue
+      addPair(String(from), String(to))
     }
     pairs.sort((a, b) => normalKey(b.from).length - normalKey(a.from).length)
 
@@ -2943,6 +3038,22 @@ export function apply(ctx, config = {}) {
 
     const existing = new Set(snapshots.map((snapshot) => String(snapshot.header.id)))
     const attached = new Set()
+    // Workspace.sessionIds is the authoritative membership record. It is the
+    // only reliable way to reattach a session when the legacy bundle lost its
+    // workspace path; fall back to mapped cwd matching only when membership
+    // is absent.
+    const workspaceMembership = new Map()
+    for (const entry of created) {
+      for (const memberId of entry.source.sessionIds ?? []) {
+        const key = String(memberId)
+        if (!workspaceMembership.has(key)) workspaceMembership.set(key, entry)
+      }
+    }
+    const createdForSession = (id, mappedCwd) => {
+      const listed = workspaceMembership.get(String(id))
+      if (listed) return listed
+      return mappedCwd ? created.find((entry) => normalKey(mappedCwd) === normalKey(entry.target)) : undefined
+    }
     // Event counts of sessions created by this import, for the persistent
     // undo record (a session that grew afterwards must not be undone).
     const sessionEventCounts = new Map()
@@ -3031,9 +3142,7 @@ export function apply(ctx, config = {}) {
             }
             // The updated session may belong to a workspace created by this run.
             const mappedCwd = document.header?.cwd ? mapPath(String(document.header.cwd), pairs) : ''
-            const match = mappedCwd
-              ? created.find((entry) => normalKey(mappedCwd) === normalKey(entry.target))
-              : undefined
+            const match = createdForSession(id, mappedCwd)
             if (match && !attached.has(`${match.entity.id}:${id}`)) {
               try {
                 await match.entity.attachSession(id)
@@ -3127,7 +3236,7 @@ export function apply(ctx, config = {}) {
         report.sessionsImported += 1
         report.importedSessions.push(id)
 
-        const match = created.find((entry) => normalKey(header.cwd ?? '') === normalKey(entry.target))
+        const match = createdForSession(id, header.cwd ?? '')
         if (match && !attached.has(`${match.entity.id}:${id}`)) {
           try {
             await match.entity.attachSession(id)
