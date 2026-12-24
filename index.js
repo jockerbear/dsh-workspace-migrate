@@ -540,10 +540,23 @@ export function apply(ctx, config = {}) {
   }
 
   function isUnderTargets(path, targets) {
-    const key = normalKey(path)
+    if (!path) return false
+    let absolute
+    try {
+      absolute = resolve(String(path))
+    } catch {
+      return false
+    }
+    const key = normalKey(absolute)
     return targets.some((entry) => {
-      const root = normalKey(entry.target)
-      return key === root || key.startsWith(root + '\\') || key.startsWith(root + '/')
+      let rootKey
+      try {
+        rootKey = normalKey(resolve(String(entry.target)))
+      } catch {
+        return false
+      }
+      const prefix = rootKey.endsWith(sep) ? rootKey : rootKey + sep
+      return key === rootKey || key.startsWith(prefix)
     })
   }
 
@@ -2894,61 +2907,81 @@ export function apply(ctx, config = {}) {
       }
     }
 
-    const pairs = []
-    const pairKeys = new Set()
-    const addPair = (from, to) => {
+    const manifestSessions = Array.isArray(manifest.sessions) ? manifest.sessions : []
+    // Per-workspace mappings: two DSH 0.4 workspaces may legitimately share a
+    // directory (and a pathless old bundle may contain two workspaces whose
+    // member sessions share the same cwd). A global from->to map would
+    // silently send one workspace's sessions to the other's target.
+    const extraPairs = []
+    const extraKeys = new Set()
+    const addExtraPair = (from, to) => {
       if (!from || !to) return
       const key = normalKey(trimSep(from))
-      if (pairKeys.has(key)) return
-      pairKeys.add(key)
-      pairs.push({ from: String(from), to: String(to) })
-    }
-    const manifestSessions = Array.isArray(manifest.sessions) ? manifest.sessions : []
-    for (const entry of targets) {
-      if (entry.source.path) {
-        if (entry.source.path !== entry.target) addPair(entry.source.path, entry.target)
-        continue
-      }
-      // 0.9.1 on DSH 0.4 omitted the workspace path, but its member sessions
-      // still carry the old cwd. Recover topmost cwd roots so headers and
-      // content can be rewritten to the title-derived target. Never infer a
-      // mapping for a filesystem root (drive root / "/") from untrusted data.
-      const memberIds = new Set((entry.source.sessionIds ?? []).map(String))
-      const cwds = []
-      for (const meta of manifestSessions) {
-        if (!memberIds.has(String(meta.id)) || typeof meta.cwd !== 'string') continue
-        const cwd = meta.cwd.trim()
-        if (!cwd) continue
-        const trimmed = trimSep(cwd)
-        const absolute = /^[A-Za-z]:[\\/]/.test(cwd) || cwd.startsWith('/') || cwd.startsWith('\\\\')
-        const rootOnly = /^[A-Za-z]:$/.test(trimmed) || trimmed === ''
-        if (absolute && !rootOnly && !cwds.includes(cwd)) cwds.push(cwd)
-      }
-      cwds.sort((a, b) => a.length - b.length)
-      const roots = []
-      for (const cwd of cwds) {
-        const key = normalKey(trimSep(cwd))
-        if (
-          roots.some((root) => {
-            const rootKey = normalKey(trimSep(root))
-            return key === rootKey || key.startsWith(rootKey + '\\') || key.startsWith(rootKey + '/')
-          })
-        ) {
-          continue
-        }
-        roots.push(cwd)
-      }
-      for (const from of roots) {
-        if (normalKey(trimSep(from)) === normalKey(trimSep(entry.target))) continue
-        addPair(from, entry.target)
-      }
+      if (extraKeys.has(key)) return
+      extraKeys.add(key)
+      extraPairs.push({ from: String(from), to: String(to) })
     }
     for (const [from, to] of Object.entries(remapInput)) {
       if (!from || !to || String(from).trim() === String(to).trim()) continue
       if (targets.some((entry) => entry.source.path && normalKey(entry.source.path) === normalKey(from))) continue
-      addPair(String(from), String(to))
+      addExtraPair(String(from), String(to))
     }
-    pairs.sort((a, b) => normalKey(b.from).length - normalKey(a.from).length)
+    for (const entry of targets) {
+      const ownPairs = []
+      const ownKeys = new Set()
+      const addOwnPair = (from, to) => {
+        if (!from || !to) return
+        const key = normalKey(trimSep(from))
+        if (ownKeys.has(key)) return
+        ownKeys.add(key)
+        ownPairs.push({ from: String(from), to: String(to) })
+      }
+      if (entry.source.path) {
+        if (entry.source.path !== entry.target) addOwnPair(entry.source.path, entry.target)
+      } else {
+        // 0.9.1 on DSH 0.4 omitted the workspace path, but its member sessions
+        // still carry the old cwd. Recover topmost cwd roots so headers and
+        // content can be rewritten to this workspace's target. Never infer a
+        // mapping for a filesystem root (drive root / "/") from untrusted data.
+        const memberIds = new Set((entry.source.sessionIds ?? []).map(String))
+        const cwds = []
+        for (const meta of manifestSessions) {
+          if (!memberIds.has(String(meta.id)) || typeof meta.cwd !== 'string') continue
+          const cwd = meta.cwd.trim()
+          if (!cwd) continue
+          const trimmed = trimSep(cwd)
+          const absolute = /^[A-Za-z]:[\\/]/.test(cwd) || cwd.startsWith('/') || cwd.startsWith('\\\\')
+          const rootOnly = /^[A-Za-z]:$/.test(trimmed) || trimmed === ''
+          if (absolute && !rootOnly && !cwds.includes(cwd)) cwds.push(cwd)
+        }
+        cwds.sort((a, b) => a.length - b.length)
+        const roots = []
+        for (const cwd of cwds) {
+          const key = normalKey(trimSep(cwd))
+          if (
+            roots.some((root) => {
+              const rootKey = normalKey(trimSep(root))
+              return key === rootKey || key.startsWith(rootKey + '\\') || key.startsWith(rootKey + '/')
+            })
+          ) {
+            continue
+          }
+          roots.push(cwd)
+        }
+        for (const from of roots) {
+          if (normalKey(trimSep(from)) === normalKey(trimSep(entry.target))) continue
+          addOwnPair(from, entry.target)
+        }
+      }
+      for (const extra of extraPairs) {
+        const key = normalKey(trimSep(extra.from))
+        if (ownKeys.has(key)) continue
+        ownKeys.add(key)
+        ownPairs.push(extra)
+      }
+      ownPairs.sort((a, b) => normalKey(b.from).length - normalKey(a.from).length)
+      entry.pairs = ownPairs
+    }
 
     const report = {
       path: sourcePath,
@@ -3009,7 +3042,7 @@ export function apply(ctx, config = {}) {
             /* rename is cosmetic; keep the created title */
           }
         }
-        created.push({ source: entry.source, entity, target: entry.target })
+        created.push({ source: entry.source, entity, target: entry.target, pairs: entry.pairs })
         if (!preExisting.has(String(entity.id))) createdWorkspaces.add(String(entity.id))
         report.workspaces.push({
           id: String(entity.id),
@@ -3070,6 +3103,11 @@ export function apply(ctx, config = {}) {
         task.done += 1
         continue
       }
+      // Path mapping is per owning workspace: DSH allows several workspaces
+      // (and pathless old bundles may inherit several member cwds) to share
+      // one old directory, but each session must land under its own target.
+      const ownerEntry = workspaceMembership.get(id)
+      const sessionPairs = ownerEntry ? ownerEntry.pairs : extraPairs
       try {
         const document = await loadSessionDocument(dir, meta)
         // Fork audit fix (SEC-04): the manifest id and the document header id
@@ -3124,7 +3162,7 @@ export function apply(ctx, config = {}) {
             id,
             bundleHeader: document.header,
             bundleEvents: events,
-            pairs,
+            pairs: sessionPairs,
             options,
             willInstallAttachments,
             formatMismatch,
@@ -3141,7 +3179,7 @@ export function apply(ctx, config = {}) {
               report.attachmentGaps.push({ id, ...decision.attachmentGap })
             }
             // The updated session may belong to a workspace created by this run.
-            const mappedCwd = document.header?.cwd ? mapPath(String(document.header.cwd), pairs) : ''
+            const mappedCwd = document.header?.cwd ? mapPath(String(document.header.cwd), sessionPairs) : ''
             const match = createdForSession(id, mappedCwd)
             if (match && !attached.has(`${match.entity.id}:${id}`)) {
               try {
@@ -3172,8 +3210,17 @@ export function apply(ctx, config = {}) {
           }
         }
         if (header.cwd) {
-          header.cwd = mapPath(header.cwd, pairs)
-          if (pairs.length > 0 && isUnderTargets(header.cwd, targets)) {
+          const originalCwd = String(header.cwd)
+          const mappedCwd = mapPath(originalCwd, sessionPairs)
+          const mappedInsideTargets = isUnderTargets(mappedCwd, targets)
+          if (mappedCwd !== originalCwd && !mappedInsideTargets) {
+            // String-prefix replacement alone is not containment: a bundled
+            // cwd such as `<old-root>\\..\\..\\outside` must never cause a
+            // mkdir (or get persisted) under the mapped root.
+            throw new Error(`会话 cwd 映射后越出导入目标目录（${mappedCwd}），已跳过该会话`)
+          }
+          header.cwd = mappedInsideTargets ? resolve(mappedCwd) : mappedCwd
+          if (sessionPairs.length > 0 && mappedInsideTargets) {
             try {
               await fsp.mkdir(header.cwd, { recursive: true })
             } catch {
@@ -3184,11 +3231,11 @@ export function apply(ctx, config = {}) {
         // Historical tool calls and results still name the old machine's paths.
         // A seeded log's inherited prefix is a real copy inside this session,
         // so it is rewritten too (the old flatten only rewrote own events).
-        if (options.rewritePaths !== false && pairs.length > 0) {
+        if (options.rewritePaths !== false && sessionPairs.length > 0) {
           const stats = { count: 0 }
           for (const event of events) {
             if (event && event.data && typeof event.data === 'object') {
-              event.data = rewritePaths(event.data, pairs, stats)
+              event.data = rewritePaths(event.data, sessionPairs, stats)
             }
           }
           report.rewritten += stats.count
