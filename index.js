@@ -3075,11 +3075,33 @@ export function apply(ctx, config = {}) {
     // only reliable way to reattach a session when the legacy bundle lost its
     // workspace path; fall back to mapped cwd matching only when membership
     // is absent.
-    const workspaceMembership = new Map()
+    const directMembership = new Map()
     for (const entry of created) {
       for (const memberId of entry.source.sessionIds ?? []) {
         const key = String(memberId)
-        if (!workspaceMembership.has(key)) workspaceMembership.set(key, entry)
+        if (!directMembership.has(key)) directMembership.set(key, entry)
+      }
+    }
+    // Export also carries descendants reached through parentSession even when
+    // they are not listed in workspace.sessionIds. They inherit the owning
+    // workspace (and its mapping) by walking parent links upward.
+    const parentById = new Map()
+    for (const meta of manifestSessions) {
+      parentById.set(String(meta.id), meta.parent ? String(meta.parent) : '')
+    }
+    const workspaceMembership = new Map(directMembership)
+    for (const meta of manifestSessions) {
+      const key = String(meta.id)
+      if (workspaceMembership.has(key)) continue
+      let ancestor = parentById.get(key) || ''
+      const seen = new Set([key])
+      while (ancestor && !seen.has(ancestor)) {
+        seen.add(ancestor)
+        if (directMembership.has(ancestor)) {
+          workspaceMembership.set(key, directMembership.get(ancestor))
+          break
+        }
+        ancestor = parentById.get(ancestor) || ''
       }
     }
     const createdForSession = (id, mappedCwd) => {
