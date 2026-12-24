@@ -2,8 +2,12 @@ import { promises as fsp, createReadStream, createWriteStream } from 'node:fs'
 import { join, resolve, basename, dirname, sep } from 'node:path'
 import { homedir, hostname, platform, tmpdir } from 'node:os'
 import { randomUUID, createHash } from 'node:crypto'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import { zipDirectory, zipExtract, zipReadEntry, zipCountEntries } from './zipfs.js'
+
+const execFileAsync = promisify(execFile)
 
 /**
  * Host half of the migration plugin: exports the three durable layers of a
@@ -433,8 +437,11 @@ export function apply(ctx, config = {}) {
    * bundle written on Windows can be updated from the same relative spelling.
    * Credential-bearing files are never part of the snapshot (nor of a bundle):
    * `onCredential(relative)` lets the caller report what was withheld.
+   * Cloud placeholder files are withheld the same way when the caller passes
+   * the `offline` set from `listOfflineFiles`: only metadata sits on this
+   * machine, so they must not enter the packing pool (`onOffline(relative)`).
    */
-  async function walkFiles(root, skipNames, onCredential) {
+  async function walkFiles(root, skipNames, onCredential, offline, onOffline) {
     const result = new Map()
     const stack = ['']
     while (stack.length > 0) {
@@ -458,6 +465,10 @@ export function apply(ctx, config = {}) {
           if (onCredential) onCredential(child)
           continue
         }
+        if (offline && offline.has(child)) {
+          if (onOffline) onOffline(child)
+          continue
+        }
         try {
           const info = await fsp.stat(join(root, child))
           result.set(child, [info.size, Math.round(info.mtimeMs)])
@@ -467,6 +478,49 @@ export function apply(ctx, config = {}) {
       }
     }
     return result
+  }
+
+  // ── cloud placeholder files (0.9.2-local.1) ───────────────────────────────
+  // A sync-drive placeholder (FILE_ATTRIBUTE_OFFLINE / RECALL_ON_*) stores
+  // only metadata on this machine — the bytes live in the cloud and may have
+  // been written by the other machine's DSH. Copying one either hydrates it
+  // (an unwanted download the operator never asked for) or fails outright
+  // with "UNKNOWN: unknown error, copyfile" while the cloud file provider is
+  // not running. Exports therefore pack local files only: placeholders are
+  // skipped like credential files and reported in warnings, never silently.
+  const OFFLINE_ATTR_MASK = 0x441000 // OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS
+
+  /**
+   * Relative paths (forward slashes) of placeholder files under `root`.
+   * Returns an empty Set when nothing is a placeholder, or `null` when the
+   * probe itself cannot run (the caller warns and keeps the old behavior).
+   * One PowerShell pass reads attributes only — reading attributes never
+   * hydrates a placeholder; only reading file bytes does.
+   */
+  async function listOfflineFiles(root) {
+    if (platform() !== 'win32') return new Set()
+    const psPath = String(root).replace(/'/g, "''")
+    const command = [
+      '[Console]::OutputEncoding=[Text.Encoding]::UTF8',
+      `$root=(Resolve-Path -LiteralPath '${psPath}').Path`,
+      `Get-ChildItem -LiteralPath $root -Recurse -File -Force | Where-Object { ([int]$_.Attributes -band ${OFFLINE_ATTR_MASK}) -ne 0 } | ForEach-Object { $_.FullName.Substring($root.Length).TrimStart('\\') }`,
+    ].join('; ')
+    try {
+      const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], {
+        timeout: 120_000,
+        maxBuffer: 16 * 1024 * 1024,
+        windowsHide: true,
+      })
+      return new Set(
+        String(stdout)
+          .replace(/^\uFEFF/, '')
+          .split(/\r?\n/)
+          .filter(Boolean)
+          .map((line) => line.replace(/\\/g, '/')),
+      )
+    } catch {
+      return null
+    }
   }
 
   /** A filesystem-safe single path segment derived from a project title. */
@@ -1561,6 +1615,10 @@ export function apply(ctx, config = {}) {
     // deduplicated across workspaces and retries). Reported once in warnings.
     const credentialSkips = new Set()
     const recordCredentialSkip = (relative) => credentialSkips.add(String(relative))
+    // Cloud placeholder files withheld from the bundle: local metadata only,
+    // content still in the cloud (see listOfflineFiles). Reported once too.
+    const offlineSkips = new Set()
+    const recordOfflineSkip = (relative) => offlineSkips.add(String(relative))
     for (const workspace of selected) {
       if (!options.includeFiles) break
       const source = workspaceDirs.get(String(workspace.id))
@@ -1580,7 +1638,13 @@ export function apply(ctx, config = {}) {
         continue
       }
       const dest = join(dir, 'files', safeName(workspace.id))
-      const current = await walkFiles(source, excludes, recordCredentialSkip)
+      const offline = await listOfflineFiles(source)
+      if (offline === null) {
+        fileWarnings.push(
+          `云占位探测不可用（无法调用 PowerShell），项目「${workspace.title}」本次未跳过云占位文件`,
+        )
+      }
+      const current = await walkFiles(source, excludes, recordCredentialSkip, offline, recordOfflineSkip)
       const stageLarge = async (relative, info, reason) => {
         const from = join(source, relative)
         const to = join(largeStage, 'files', safeName(workspace.id), ...relative.split('/'))
@@ -1666,6 +1730,12 @@ export function apply(ctx, config = {}) {
       const sample = [...credentialSkips].slice(0, 3).join('、')
       fileWarnings.push(
         `${credentialSkips.size} 个凭据类文件已跳过（不随迁移包外泄）：${sample}${credentialSkips.size > 3 ? ' 等' : ''}。如确需在新机器使用，请手工迁移并自行保管。`,
+      )
+    }
+    if (offlineSkips.size > 0) {
+      const sample = [...offlineSkips].slice(0, 3).join('、')
+      fileWarnings.push(
+        `${offlineSkips.size} 个云占位文件已跳过（本地只有元数据、内容在云端，不随迁移包）：${sample}${offlineSkips.size > 3 ? ' 等' : ''}。如需一并打包，先在同步盘客户端把这些文件下载到本地再导出。`,
       )
     }
     if (updating) {
