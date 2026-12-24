@@ -60,10 +60,13 @@ jobs:
         run: |
           set -euo pipefail
           cat > release-notes.md <<'EOF'
-          ## 0.9.1 — update keeps the bundle's packaging scope
+          ## 0.9.2 — DSH 0.4 workspace compatibility
 
-          - **Fixed**: `mode=update` without explicit `includeFiles` / `includeAttachments` / `attachmentsMode` now inherits the target bundle's own manifest options (the same rule `includePlugins` already followed). Previously an omitted flag was coerced to `false` and silently stripped `files/` and `attachments/` already inside the bundle, so a later restore lost those project files. An explicit `true`/`false` still wins.
-          - Regression coverage: four new smoke assertions pin the inherited scope, the surviving `files/`, the manifest options and the resealed sidecar.
+          - **Fixed for DSH 0.4.0-alpha.1**: `Workspace.path` was removed upstream. Inventory, export of `workspaces.json` and project files, undo snapshots and stale-project cleanup now resolve the workspace's directory from its default environment, with the legacy `workspace.path` retained for older DSH versions.
+          - **Data-loss guards**: an unresolvable directory now raises a warning during export instead of silently omitting project files, and stale-project cleanup skips it instead of deleting the registration.
+          - **Older 0.9.1 bundles remain importable on 0.4**: projects without a recorded source path are restored under the chosen import root by title (or id), with an explicit error when no root is supplied.
+          - Compatibility: `engines.dsh` now includes the DSH 0.4 line up to `<0.5.0`. Sessions written by DSH 0.4 may contain `environment/change`; older DSH versions may not read that event, so matching versions or upgrading the destination to 0.4 is recommended.
+          - Regression coverage: 16 new smoke assertions cover the 0.4 environment path, legacy fallback, cleanup safety, unresolved export warnings, pathless-bundle preview/import and the version declaration.
           EOF
           {
             echo ""

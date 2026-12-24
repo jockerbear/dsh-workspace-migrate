@@ -2,6 +2,19 @@
 
 All notable changes to this project. Versions follow SemVer (`0.x`).
 
+## 0.9.2 — 2026-12-24
+
+### Fixed
+
+- **DSH 0.4.0 workspace compatibility.** DSH 0.4 removed `Workspace.path`; inventory, export (`workspaces.json` + project files), undo snapshots and stale-project cleanup now resolve a live workspace's directory through `ctx.workspaceRegistry.environments.mainDirectory(workspace.defaultEnvironmentId)`. Older DSH releases keep using their `workspace.path` field as a fallback.
+- **Unresolvable directories never cause silent file loss or mistaken cleanup.** Export warns instead of writing a fake path or pretending project files were copied; stale-project cleanup skips unresolved registrations rather than treating them as missing directories.
+- **Bundles made by 0.9.1 on DSH 0.4 remain importable.** When `workspaces.json` has no `path`, import restores the project under the chosen root using its title (or id), refuses to proceed without a root, and never uses an empty key for per-project path remapping. The import page explains why those rows have no editable source path.
+
+### Compatibility
+
+- `engines.dsh` adds `>=0.4.0-alpha.1 <0.5.0`. The 0.4 line was verified against DSH 0.4.0-alpha.1; 0.3.0-rc.4 and the retained 0.2.x path remain covered by the existing branches.
+- DSH 0.4 sessions may contain `environment/change`, which older DSH versions may not read. Prefer matching DSH versions, or migrate from an older version to 0.4.
+
 ## 0.9.1 — 2026-12-20
 
 ### Fixed

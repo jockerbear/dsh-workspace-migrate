@@ -18,7 +18,7 @@
 
 ```bash
 # 桌面端（推荐：Release 预构建包）
-dsh plugin --profile desktop add "https://github.com/jockerbear/dsh-workspace-migrate/releases/download/v0.9.1/dsh-workspace-migrate-0.9.1.tgz"
+dsh plugin --profile desktop add "https://github.com/jockerbear/dsh-workspace-migrate/releases/download/v0.9.2/dsh-workspace-migrate-0.9.2.tgz"
 
 # 或从仓库源码装
 dsh plugin --profile desktop add github:jockerbear/dsh-workspace-migrate
@@ -26,7 +26,7 @@ dsh plugin --profile desktop add github:jockerbear/dsh-workspace-migrate
 
 ⚠️ **不要用裸包名 `dsh-workspace-migrate`**：npm 上的同名包是上游 lij0000-arch 的发布线（当前 0.10.x），不是本仓库。
 
-> **版本对应**：`0.9.0` 起一个构建同时支持 DSH **0.2.x 与 0.3.x**（`engines.dsh`：`>=0.2.1-rc.2 <0.3.0 || >=0.2.2-rc.1 <0.3.0 || >=0.2.3-alpha.1 <0.3.0 || >=0.3.0-rc.1 <0.4.0`）。0.3 实测基线 0.3.0-rc.4；0.2.x 走保留的 0.7.0 代码路径（快进追加前仍会用运行中 DSH 的构造器试校验）。更旧的构建对应关系：0.8.x 只支持 0.3.x，[v0.7.0](https://github.com/jockerbear/dsh-workspace-migrate/releases/tag/v0.7.0) 只支持 0.2.x。两台机器建议使用同一 DSH 版本，跨版本导入时会逐会话试校验，读不动的会话会跳过并在报告里写明。
+> **版本对应**：`0.9.2` 起一个构建同时支持 DSH **0.2.x、0.3.x 与 0.4.x**（`engines.dsh`：`>=0.2.1-rc.2 <0.3.0 || >=0.2.2-rc.1 <0.3.0 || >=0.2.3-alpha.1 <0.3.0 || >=0.3.0-rc.1 <0.4.0 || >=0.4.0-alpha.1 <0.5.0`）。0.4 实测基线 0.4.0-alpha.1，按工作区的默认环境解析项目目录；0.3 实测基线 0.3.0-rc.4；0.2.x 走保留的 0.7.0 代码路径（快进追加前仍会用运行中 DSH 的构造器试校验）。更旧的构建对应关系：0.8.x 只支持 0.3.x，[v0.7.0](https://github.com/jockerbear/dsh-workspace-migrate/releases/tag/v0.7.0) 只支持 0.2.x。两台机器建议使用同一 DSH 版本，跨版本导入时会逐会话试校验，读不动的会话会跳过并在报告里写明；DSH 0.4 起会话日志可能带 `environment/change` 事件，更旧的 DSH 可能无法读取，优先两端都用 0.4 或从旧版迁往 0.4。
 
 不想用命令行：设置 → 插件 里安装，或在一个对话里让 agent 用 `plugin_manager` 装这个仓库。装完刷新页面，**设置 → 备份与迁移** 出现即可用。
 
@@ -148,7 +148,7 @@ node <插件目录>/tools/fix-session-model-route.mjs --provider <本机provider
 
 ## 限制
 
-- **日志格式有方向性**：同版本之间可完整导入；跨版本时每个会话会先用本机 DSH 构造器试校验，能读的照常导入，读不动的跳过并在报告里写明原因，不会写出读不出来的会话。建议两台机器使用同一 DSH 版本（0.3.0-rc.1+），差距越大越建议先升级旧机再导出。
+- **日志格式有方向性**：同版本之间可完整导入；跨版本时每个会话会先用本机 DSH 构造器试校验，能读的照常导入，读不动的跳过并在报告里写明原因，不会写出读不出来的会话。DSH 0.4 起新增的 `environment/change` 事件可能不被旧版读取，建议两端同版本，或从旧版迁往 0.4。
 - **凭据不迁移**：`~/.dsh/.credentials.yaml` 不在包里，新电脑需要重新登录。
 - **插件只记录不安装**：插件清单（`plugins.json`）只记录来源与命令文本，安装由你确认后手动执行；`link:`/`file:` 本地插件不随包。迁移包自携带的插件副本只有本插件自己。
 - 导出目录不能落在被导出的项目里面（反向包含同样拒绝）；这种情况会跳过该项目的文件并给出提醒。
