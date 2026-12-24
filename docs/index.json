@@ -50,7 +50,7 @@
           "source": {
             "type": "git",
             "url": "https://github.com/jockerbear/dsh-workspace-migrate",
-            "commit": "29178b220e6fdb6987d48168de2c218acabcf704"
+            "commit": "e813fe4a6de2c69db188d062a9710e384cef8f43"
           },
           "engines": {
             "dsh": ">=0.2.1-rc.2 <0.3.0 || >=0.2.2-rc.1 <0.3.0 || >=0.2.3-alpha.1 <0.3.0 || >=0.3.0-rc.1 <0.4.0 || >=0.4.0-alpha.1 <0.5.0"
