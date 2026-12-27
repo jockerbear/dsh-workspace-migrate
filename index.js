@@ -44,6 +44,12 @@ const ACCOUNTING_EVENT_TYPES = new Set([
   'model/selection',
   'agent/inbox/spliced',
   'session-log-deepseek/delivery-accepted',
+  // 0.9.6 · environment/change is THIS machine's local state once a full
+  // import has retargeted it (upstream 0.10.13): the bundle's copy names the
+  // source machine's environment. It never decides lineage, never travels in
+  // an append tail — a session without a record gets one from DSH itself at
+  // its next turn start.
+  'environment/change',
 ])
 
 function cloneJson(value) {
@@ -154,10 +160,16 @@ function shiftEventSeqRefs(value, delta, minSeq, depth = 0) {
 
 /** Move a tail batch onto its new seq base, dragging its internal refs along. */
 function renumberTail(tail, startSeq, delta) {
-  if (delta === 0) return
-  for (const event of tail) {
+  // Accounting events drop out of every tail, so a retained batch can be
+  // internally gapped even when delta is 0 (0.9.6: `environment/change` left
+  // the tail). Renumber unless the batch already sits contiguous on its base;
+  // the seq assignment is index-based so filtered holes close either way.
+  const contiguous = tail.every((event, index) => Number(event?.seq) === startSeq + index)
+  if (delta === 0 && contiguous) return
+  for (let index = 0; index < tail.length; index += 1) {
+    const event = tail[index]
     if (event && typeof event === 'object') {
-      event.seq = Number(event.seq) + delta
+      event.seq = startSeq + delta + index
       // Envelope-level refs (e.g. `sourceEventSeqs`) plus payload refs. The
       // envelope `seq` itself is already moved and must not be touched again.
       if (Array.isArray(event.sourceEventSeqs)) {
@@ -228,6 +240,28 @@ export function apply(ctx, config = {}) {
       const code = error && typeof error === 'object' ? error.code : null
       return code === 'ENOENT' || code === 'ENOTDIR' ? 'missing' : 'unknown'
     }
+  }
+
+  /**
+   * Resolve a bundle path the way the operator pasted it (0.9.6 · upstream
+   * 0.10.11): Windows "Copy as path" can carry invisible bidi/zero-width
+   * controls that make the path miss. The original wins whenever it exists —
+   * a real file name may legitimately contain such characters — and only a
+   * missing original falls back to the quote-stripped, control-free form.
+   */
+  async function resolveBundlePath(raw) {
+    const original = typeof raw === 'string' ? raw.trim() : ''
+    if (!original) return ''
+    if (await pathExists(original)) return original
+    // Strip the invisible controls first: a pasted `"…"` usually sits OUTSIDE
+    // the bidi prefix, so unquoting has to happen after they are gone.
+    const cleaned = original
+      .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '')
+      .trim()
+      .replace(/^["'](.*)["']$/s, '$1')
+      .trim()
+    if (cleaned && cleaned !== original && (await pathExists(cleaned))) return cleaned
+    return original
   }
 
   /**
@@ -1051,7 +1085,7 @@ export function apply(ctx, config = {}) {
 
   async function preview(bundlePath) {
     if (!bundlePath) throw new Error('缺少迁移包路径')
-    return withBundleDir(bundlePath, (dir) => previewInDir(dir))
+    return withBundleDir(await resolveBundlePath(bundlePath), (dir) => previewInDir(dir))
   }
 
   async function previewInDir(dir) {
@@ -1289,6 +1323,9 @@ export function apply(ctx, config = {}) {
    * looks like a usable bundle to a confused operator).
    */
   async function runExport(task, options) {
+    if (typeof options?.bundlePath === 'string' && options.bundlePath) {
+      options.bundlePath = await resolveBundlePath(options.bundlePath)
+    }
     const scratch = { staging: null, zipLocal: null, unverifiedZip: null, large: null }
     try {
       return await runExportCore(task, options, scratch)
@@ -2944,7 +2981,7 @@ export function apply(ctx, config = {}) {
       return { outcome: 'conflict', reason: '包内事件缺少有效序号，未改动本机' }
     }
     const delta = localCount - startSeq
-    if (delta !== 0) renumberTail(tail, startSeq, delta)
+    renumberTail(tail, startSeq, delta)
     const invalid = invalidAppendTail(tail)
     if (invalid) {
       return { outcome: 'conflict', reason: `包内事件不可安全追加（${invalid}），未改动本机` }
@@ -2958,9 +2995,6 @@ export function apply(ctx, config = {}) {
       }
       rewritten = stats.count
     }
-    // 0.9.4 · the tail may record the source machine's environment; repoint it
-    // at this machine's environment before validation and append.
-    retargetEnvironmentEvents(tail, id)
     let attachmentGap = null
     if (!willInstallAttachments) {
       const audit = auditEventList(tail)
@@ -3034,7 +3068,7 @@ export function apply(ctx, config = {}) {
 
   async function auditBundle(bundlePath) {
     if (!bundlePath) throw new Error('缺少迁移包路径')
-    return withBundleDir(bundlePath, (dir) => auditBundleInDir(dir))
+    return withBundleDir(await resolveBundlePath(bundlePath), (dir) => auditBundleInDir(dir))
   }
 
   async function auditBundleInDir(dir) {
@@ -3089,7 +3123,7 @@ export function apply(ctx, config = {}) {
 
   async function runImport(task, options) {
     if (!options.bundlePath) throw new Error('缺少迁移包路径')
-    const sourcePath = resolve(String(options.bundlePath))
+    const sourcePath = resolve(await resolveBundlePath(String(options.bundlePath)))
     return withBundleDir(sourcePath, (dir) => runImportInDir(task, options, dir, sourcePath))
   }
 
@@ -3424,7 +3458,10 @@ export function apply(ctx, config = {}) {
         // 0.9.4 · the format probe only runs on a version mismatch, but a
         // vocabulary gap alone also makes DSH refuse the whole log: skip with
         // the reason instead of writing a session this host cannot read back.
-        if (!hostReadsEnvironmentChange && events.some((event) => event?.type === 'environment/change')) {
+        // 0.9.6 · only when this run would WRITE such a log wholesale — a
+        // merge appends content events alone (environment/change never travels
+        // in a tail), so an existing local session stays fast-forwardable.
+        if (!hostReadsEnvironmentChange && !existing.has(id) && events.some((event) => event?.type === 'environment/change')) {
           report.sessionsSkipped.push({
             id,
             reason: '源机 DSH 较新，会话含本机 DSH 无法读取的事件 environment/change；已跳过（建议两端 DSH 升级到同一版本后重试）',
@@ -3475,18 +3512,11 @@ export function apply(ctx, config = {}) {
             willInstallAttachments,
             formatMismatch,
           })
-          if (decision.outcome === 'updated') {
-            report.sessionsUpdated += 1
-            report.eventsAppended += decision.appended
-            report.updatedSessions.push({ id, appended: decision.appended, total: decision.total })
-            report.rewritten += decision.rewritten
-            report.modelRoutesAdjusted += decision.modelRouted ? 1 : 0
-            report.developerHeaderSeqCleared += decision.headerSeqCleared ?? 0
-            if (decision.attachmentGap) {
-              report.missingAttachments += 1
-              report.attachmentGaps.push({ id, ...decision.attachmentGap })
-            }
-            // The updated session may belong to a workspace created by this run.
+          // Membership restore rides every reconciled outcome: a session this
+          // bundle accounts for may exist here unowned (its workspace was
+          // deleted on this machine), and 0.4 attach is the only way back into
+          // the registry — `updated` already did this, `upToDate` did not.
+          const restoreMembership = async () => {
             const mappedCwd = document.header?.cwd ? mapPath(String(document.header.cwd), sessionPairs) : ''
             const match = createdForSession(id, mappedCwd)
             if (match && !attached.has(`${match.entity.id}:${id}`)) {
@@ -3499,8 +3529,21 @@ export function apply(ctx, config = {}) {
             } else if (!match) {
               report.ungrouped += 1
             }
+          }
+          if (decision.outcome === 'updated') {
+            report.sessionsUpdated += 1
+            report.eventsAppended += decision.appended
+            report.updatedSessions.push({ id, appended: decision.appended, total: decision.total })
+            report.rewritten += decision.rewritten
+            report.modelRoutesAdjusted += decision.modelRouted ? 1 : 0
+            report.developerHeaderSeqCleared += decision.headerSeqCleared ?? 0
+            if (decision.attachmentGap) {
+              report.missingAttachments += 1
+              report.attachmentGaps.push({ id, ...decision.attachmentGap })
+            }
           } else if (decision.outcome === 'upToDate') {
             report.sessionsUpToDate += 1
+            await restoreMembership()
           } else {
             report.sessionsSkipped.push({ id, reason: decision.reason })
           }
