@@ -2,6 +2,19 @@
 
 All notable changes to this project. Versions follow SemVer (`0.x`).
 
+## 0.9.4 — 2026-12-27
+
+### Fixed
+
+- **Fast-forward merges accept `environment/change` on a host that can read it.** DSH 0.4.0-alpha.2 onward writes this event into workspace sessions at turn start; the append gate's event vocabulary was snapshotted at 0.3.0-rc.1 and refused it, so re-importing a bundle grown on a current machine reported a conflict instead of appending. The type is now admitted dynamically — only when the running host offers the workspace environments registry that carries it — because appending an event an older DSH cannot read would make that session unopenable there.
+- **Bundled environment records are repointed at this machine's environment.** The bundled `environment/change` id names the source machine's environment, which the target registry does not store; a session that records a missing environment never records the real one (its log already answers "which environment"), so it would follow no environment forever. On both the full-import and fast-forward paths the event's id now becomes the accounting workspace's `defaultEnvironmentId` — the id this machine would have recorded itself. Sessions no workspace accounts for keep the bundled id; they follow no environment either way.
+- **An older host skips such sessions with an explicit reason instead of writing an unreadable log.** The cross-format probe only runs on a session-format mismatch, but a vocabulary gap alone also makes DSH refuse the whole log; the import now checks the known divergence up front and reports that the source DSH is newer, rather than creating a session the next read would reject.
+
+### Notes
+
+- Regression coverage: 9 new smoke assertions (full-import repoint, older-host skip on create and fast-forward, current-host append with repoint and contiguous seq); `migrate-govern.ps1 selftest` 132 items.
+- `engines.dsh` unchanged: the fix keys off the live `workspaceRegistry.environments` capability, so one build still covers DSH 0.2.x–0.4.x. Verified on DSH 0.4.0-rc.1.
+
 ## 0.9.3 — 2026-12-25
 
 ### Fixed
