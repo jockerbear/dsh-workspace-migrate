@@ -2632,11 +2632,16 @@ export function apply(ctx, config = {}) {
     return /AlreadyOwned|already owned|正在使用|被占用/i.test(text)
   }
 
-  // Event vocabulary of the running DSH build (0.3.0-rc.1). `append` only
-  // checks the envelope and seq contiguity; the read path refuses an unknown
-  // type unless the event is marked `ignorable`, so an append could otherwise
-  // make an existing session unreadable. Unknown-but-ignorable events are the
-  // documented forward-compatibility mechanism and stay allowed.
+  // Event vocabulary this plugin appends without a second opinion. `append`
+  // only checks the envelope and seq contiguity; the read path refuses an
+  // unknown type unless the event is marked `ignorable`, so an append could
+  // otherwise make an existing session unreadable. Unknown-but-ignorable
+  // events are the documented forward-compatibility mechanism and stay
+  // allowed. Snapshotted at DSH 0.3.0-rc.1; the one type added since —
+  // `environment/change` (workspace environments, after 0.4.0-alpha.1) — is
+  // admitted dynamically by hostKnowsEnvironmentChange(): only a host that
+  // carries the environments registry can read the event back, and a host
+  // that cannot must keep refusing it.
   const KNOWN_SESSION_EVENT_TYPES = new Set([
     'action-cards/decision',
     'agent-preset/selected',
@@ -2705,6 +2710,58 @@ export function apply(ctx, config = {}) {
     'workspace/changes',
   ])
 
+  /**
+   * Whether the running DSH can read an `environment/change` event. The type
+   * arrived with the workspace environments registry, so that registry's
+   * presence is the capability test: appending the event on an older host
+   * would write a log its read path refuses, and the session would never open
+   * again.
+   */
+  function hostKnowsEnvironmentChange() {
+    return typeof ctx.workspaceRegistry?.environments?.mainDirectory === 'function'
+  }
+
+  /**
+   * Point bundled `environment/change` events at this machine's environment
+   * (0.9.4). The bundled id names the source machine's environment, which the
+   * target registry does not store: a session that records a missing
+   * environment never records the real one — the log already answers "which
+   * environment" — so it would follow no environment forever. The accounting
+   * workspace supplies the id this machine would have recorded; sessions no
+   * workspace accounts for keep the bundled id (they follow no environment
+   * either way). Returns how many events were rewritten.
+   */
+  function retargetEnvironmentEvents(events, sessionId, environmentHint = '') {
+    let resolved = false
+    let targetId = ''
+    let rewritten = 0
+    for (const event of events) {
+      if (!event || event.type !== 'environment/change') continue
+      if (!resolved) {
+        resolved = true
+        targetId = typeof environmentHint === 'string' ? environmentHint.trim() : ''
+        if (!targetId) {
+          try {
+            const workspace =
+              typeof ctx.workspaceRegistry?.resolveBySession === 'function'
+                ? ctx.workspaceRegistry.resolveBySession(sessionId)
+                : undefined
+            const id = workspace?.defaultEnvironmentId
+            targetId = typeof id === 'string' ? id.trim() : ''
+          } catch {
+            targetId = ''
+          }
+        }
+      }
+      if (!targetId) continue
+      const data = event.data && typeof event.data === 'object' && !Array.isArray(event.data) ? event.data : null
+      if (!data || data.id === targetId) continue
+      event.data = { ...data, id: targetId }
+      rewritten += 1
+    }
+    return rewritten
+  }
+
   /** Describe why a tail batch must not be appended, or null when it is safe. */
   function invalidAppendTail(events) {
     for (const event of events) {
@@ -2712,7 +2769,12 @@ export function apply(ctx, config = {}) {
       if (typeof event.seq !== 'number' || typeof event.time !== 'number') return '事件信封缺少 seq/time'
       if (!event.data || typeof event.data !== 'object' || Array.isArray(event.data)) return '事件 data 不是对象'
       if (event.type === 'session/end-seed') return '禁止追加 fork 继承标记'
-      if (!KNOWN_SESSION_EVENT_TYPES.has(event.type) && event.ignorable !== true) return `未知事件类型 ${event.type}`
+      if (!KNOWN_SESSION_EVENT_TYPES.has(event.type) && event.ignorable !== true) {
+        // 0.9.4 · a host without the environments registry cannot read this
+        // event back; keep refusing it there instead of poisoning the log.
+        if (event.type === 'environment/change' && hostKnowsEnvironmentChange()) continue
+        return `未知事件类型 ${event.type}`
+      }
     }
     return null
   }
@@ -2843,6 +2905,9 @@ export function apply(ctx, config = {}) {
       }
       rewritten = stats.count
     }
+    // 0.9.4 · the tail may record the source machine's environment; repoint it
+    // at this machine's environment before validation and append.
+    retargetEnvironmentEvents(tail, id)
     let attachmentGap = null
     if (!willInstallAttachments) {
       const audit = auditEventList(tail)
@@ -3159,6 +3224,9 @@ export function apply(ctx, config = {}) {
       )
     }
     const willInstallAttachments = Boolean(options.includeAttachments) && (await pathExists(join(dir, 'attachments')))
+    // 0.9.4 · whether this host can read the `environment/change` event a
+    // newer source machine writes into its workspace sessions.
+    const hostReadsEnvironmentChange = hostKnowsEnvironmentChange()
 
     const snapshots = await ctx.sessionPersistence.list()
     const localVersion = pickFormatVersion(snapshots)
@@ -3290,6 +3358,17 @@ export function apply(ctx, config = {}) {
           ...document.header,
           version: typeof localVersion === 'number' ? localVersion : document.header.version,
         }
+        // 0.9.4 · the format probe only runs on a version mismatch, but a
+        // vocabulary gap alone also makes DSH refuse the whole log: skip with
+        // the reason instead of writing a session this host cannot read back.
+        if (!hostReadsEnvironmentChange && events.some((event) => event?.type === 'environment/change')) {
+          report.sessionsSkipped.push({
+            id,
+            reason: '源机 DSH 较新，会话含本机 DSH 无法读取的事件 environment/change；已跳过（建议两端 DSH 升级到同一版本后重试）',
+          })
+          task.done += 1
+          continue
+        }
         // DSH stores a seeded (fork) session as ONE full log: the inherited
         // prefix, a `session/end-seed` marker at inheritedEventCount, then the
         // child's own events. Import must preserve that shape by creating with
@@ -3406,6 +3485,10 @@ export function apply(ctx, config = {}) {
           }
           report.rewritten += stats.count
         }
+        // 0.9.4 · repoint bundled environment records at this machine's
+        // workspace environment (see retargetEnvironmentEvents); the owning
+        // workspace is known from bundle membership before the write.
+        retargetEnvironmentEvents(events, id, ownerEntry?.entity?.defaultEnvironmentId)
         // 0.9.0 · upstream 0.10.4 (#5): a dangling developer/message headerSeq
         // makes DSH reject the whole session at read time — drop just the
         // field on every import path, keep the message.
