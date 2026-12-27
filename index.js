@@ -1980,6 +1980,7 @@ export function apply(ctx, config = {}) {
         host: hostname(),
         platform: platform(),
         appVersion: process.env.DSH_CLIENT_VERSION ?? null,
+        dshVersion: (await readLocalDshVersion()) || null,
       },
       formatVersion: pickFormatVersion(snapshots),
       options: {
@@ -2762,6 +2763,58 @@ export function apply(ctx, config = {}) {
     return rewritten
   }
 
+  /**
+   * The DSH version this host runs (0.9.5). Best effort: the Desktop host
+   * reads its own installation through the ASAR-aware fs, shell-style runs
+   * answer through DSH_INSTALL_DIR, and a deployment that answers neither
+   * records no version — imports then skip the newer-source warning instead
+   * of guessing.
+   */
+  async function readLocalDshVersion() {
+    const candidates = []
+    if (process.env.DSH_INSTALL_DIR) candidates.push(join(process.env.DSH_INSTALL_DIR, 'package.json'))
+    try {
+      const exeDir = dirname(process.execPath)
+      candidates.push(join(exeDir, 'resources', 'app.asar', 'dsh', 'node_modules', '@deepseek-ai', 'dsh', 'package.json'))
+      candidates.push(join(exeDir, 'node_modules', '@deepseek-ai', 'dsh', 'package.json'))
+    } catch {
+      /* execPath unavailable; the remaining candidates still apply */
+    }
+    for (const candidate of candidates) {
+      try {
+        const parsed = JSON.parse(await fsp.readFile(candidate, 'utf8'))
+        const version = typeof parsed?.version === 'string' ? parsed.version.trim() : ''
+        if (version) return version
+      } catch {
+        /* try the next candidate */
+      }
+    }
+    return ''
+  }
+
+  /**
+   * Order two DSH-style versions: numeric triples first, then prerelease rank
+   * (release > rc > beta > alpha). Unparseable input compares equal — a
+   * warning is only pushed when both sides are understood.
+   */
+  function compareDshVersions(left, right) {
+    const parse = (value) => {
+      const match = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?/.exec(String(value ?? '').trim())
+      if (!match) return null
+      const tag = match[4] ? match[4].split('.')[0].toLowerCase() : ''
+      const rank = tag === '' ? 4 : tag.startsWith('alpha') ? 1 : tag.startsWith('beta') ? 2 : tag.startsWith('rc') ? 3 : 2.5
+      return { nums: [Number(match[1]), Number(match[2]), Number(match[3])], rank }
+    }
+    const a = parse(left)
+    const b = parse(right)
+    if (!a || !b) return 0
+    for (let index = 0; index < 3; index += 1) {
+      if (a.nums[index] !== b.nums[index]) return a.nums[index] < b.nums[index] ? -1 : 1
+    }
+    if (a.rank === b.rank) return 0
+    return a.rank < b.rank ? -1 : 1
+  }
+
   /** Describe why a tail batch must not be appended, or null when it is safe. */
   function invalidAppendTail(events) {
     for (const event of events) {
@@ -3235,6 +3288,16 @@ export function apply(ctx, config = {}) {
     if (formatMismatch) {
       report.warnings.push(
         `迁移包会话格式 v${bundleVersion} 与本机 v${localVersion} 不同；每个会话会先经 DSH 构造器试校验，无法读取的会话跳过，建议两台机器使用同一版本的 DSH。`,
+      )
+    }
+    // 0.9.5 · the manifest records the exporting DSH; when the source is newer
+    // the per-session skips below are expected — say so once, up front, rather
+    // than making the operator infer it from each skip reason.
+    const sourceDsh = typeof manifest.source?.dshVersion === 'string' ? manifest.source.dshVersion : ''
+    const localDsh = await readLocalDshVersion()
+    if (sourceDsh && localDsh && compareDshVersions(sourceDsh, localDsh) > 0) {
+      report.warnings.push(
+        `迁移包由 DSH ${sourceDsh} 导出，本机为 ${localDsh}：源端更新，本机读不懂的会话会逐个跳过；建议先把本机 DSH 升到不低于源端的版本再导入`,
       )
     }
 
