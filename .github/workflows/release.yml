@@ -60,12 +60,12 @@ jobs:
         run: |
           set -euo pipefail
           cat > release-notes.md <<'EOF'
-          ## 0.9.4 — environment/change-safe migrations
+          ## 0.9.5 — Newer-source warnings and a vocabulary gate
 
-          - **Fast-forward merges accept `environment/change` on a host that can read it.** DSH 0.4.0-alpha.2+ writes this event into workspace sessions at turn start; the append gate's event vocabulary was snapshotted at 0.3.0-rc.1 and refused it, so re-importing a bundle grown on a current machine reported a conflict instead of appending. The type is now admitted dynamically — only when the running host offers the workspace environments registry that carries it — because appending an event an older DSH cannot read would make that session unopenable there.
-          - **Bundled environment records are repointed at this machine's environment.** The bundled id names the source machine's environment, which the target registry does not store; a session recording a missing environment never records the real one (its log already answers "which environment"), so it would follow no environment forever. Full import and fast-forward now rewrite the id to the accounting workspace's `defaultEnvironmentId` — the id this machine would have recorded itself.
-          - **Older hosts skip such sessions with an explicit reason** instead of writing a log their read path refuses, checked up front rather than only on a session-format mismatch.
-          - `engines.dsh` unchanged — one build still covers DSH 0.2.x–0.4.x; verified on DSH 0.4.0-rc.1. Regression coverage: 9 new smoke assertions (265 total), `migrate-govern.ps1 selftest` 132 items.
+          - **The manifest records the exporting DSH version** (`source.dshVersion`), probed best-effort from `DSH_INSTALL_DIR`, the Desktop host's own installation, or the CLI layout; deployments that answer none record nothing instead of guessing.
+          - **An import from a newer source warns once, up front** — one report warning naming both versions and the remedy (upgrade the host), ordered by numeric triples then release > rc > beta > alpha, instead of leaving each per-session skip to explain itself.
+          - **The release gate now diffs the append vocabulary against the running DSH's `known-event-types`** in both directions and fails when they drift, so a future DSH event addition breaks the gate before it can break a fast-forward; the extraction runs through an `ELECTRON_RUN_AS_NODE` child because the list lives inside `app.asar`.
+          - `engines.dsh` unchanged — one build still covers DSH 0.2.x–0.4.x. Regression coverage: 6 new smoke assertions (273 total), `migrate-govern.ps1 selftest` 132 items.
           EOF
           {
             echo ""

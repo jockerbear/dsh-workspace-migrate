@@ -2,6 +2,19 @@
 
 All notable changes to this project. Versions follow SemVer (`0.x`).
 
+## 0.9.5 — 2026-12-28
+
+### Added
+
+- **The manifest records the exporting DSH version (`source.dshVersion`).** A best-effort probe reads it from `DSH_INSTALL_DIR`, the Desktop host's own ASAR installation, or the CLI layout; a deployment that answers none records nothing instead of guessing.
+- **An import from a newer source warns once, up front.** When the bundle's recorded DSH orders above the running one — numeric triples first, then release > rc > beta > alpha — the report leads with a single warning naming both versions and the remedy (upgrade the host), instead of leaving the operator to infer it from each per-session skip.
+
+### Notes
+
+- Regression coverage: 6 new smoke assertions (probe recording; newer, equal, prerelease-reverse and missing-field warning behavior).
+- The release gate now diffs the append vocabulary against the running DSH's `known-event-types` in both directions and fails when they drift, so a future DSH event addition breaks the gate before it can break a fast-forward; the extraction runs through an `ELECTRON_RUN_AS_NODE` child because the list lives inside `app.asar`. 273 smoke assertions total, `migrate-govern.ps1 selftest` 132 items.
+- `engines.dsh` unchanged.
+
 ## 0.9.4 — 2026-12-27
 
 ### Fixed
