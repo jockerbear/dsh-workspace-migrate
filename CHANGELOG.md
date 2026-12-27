@@ -2,6 +2,21 @@
 
 All notable changes to this project. Versions follow SemVer (`0.x`).
 
+## 0.9.6 — 2026-12-28
+
+### Fixed
+
+- **`environment/change` never decides lineage and never travels in an append tail** (upstream 0.10.13): the event is this machine's local state once a full import has retargeted it, so the bundle's copy used to make the *second* update import read as a fork and permanently block fast-forward for that session. The accounting set now includes it — a session without a record gets one from DSH itself at its next turn start — and `renumberTail` closes the seq holes the filter can leave mid-tail (index-based renumbering; previously only a non-zero delta renumbered at all).
+- **An old host now fast-forwards content from bundles whose prefix carries the event**: the 0.9.4 skip guards only wholesale log writes (the create path), because a merge appends content events alone.
+- **Pasted bundle paths survive Windows "Copy as path" noise** (upstream 0.10.11): `resolveBundlePath` tries the original first — a real file name may legitimately contain such characters — then falls back to the quote-stripped, bidi/zero-width-free form. Applied at the preview, check, import and update-export entries.
+- **Up-to-date imports restore workspace membership for unowned sessions** (upstream 0.10.13): when this machine's workspace record is gone (a DSH-side workspace deletion keeps the session logs), the re-import used to leave the session unowned; the `updated` outcome already re-attached it, `upToDate` now does too.
+
+### Notes
+
+- Borrowed from upstream `lij0000-arch/dsh-workspace-migrate` **0.10.10–0.10.13** (previous watermark: 0.10.9 / #14). Reviewed and deferred with reasons: the multi-directory workspace port (architecture divergence; both migration endpoints are single-directory today), ZIP64-default transport replacing `.large/` staging (battle-tested flows), `.dshmig` directory scanning (the recent-bundle list already covers it) and picker-availability UX (client errors are already surfaced).
+- Regression coverage: 4 new smoke assertions plus 3 rewritten for the new tail semantics (second-import no-fork, old-host content fast-forward, seq contiguity without the event); **274 smoke assertions total**, `migrate-govern.ps1 selftest` 132 items.
+- `engines.dsh` unchanged.
+
 ## 0.9.5 — 2026-12-28
 
 ### Added

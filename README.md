@@ -18,7 +18,7 @@
 
 ```bash
 # 桌面端（推荐：Release 预构建包）
-dsh plugin --profile desktop add "https://github.com/jockerbear/dsh-workspace-migrate/releases/download/v0.9.5/dsh-workspace-migrate-0.9.5.tgz"
+dsh plugin --profile desktop add "https://github.com/jockerbear/dsh-workspace-migrate/releases/download/v0.9.6/dsh-workspace-migrate-0.9.6.tgz"
 
 # 或从仓库源码装
 dsh plugin --profile desktop add github:jockerbear/dsh-workspace-migrate
@@ -26,7 +26,7 @@ dsh plugin --profile desktop add github:jockerbear/dsh-workspace-migrate
 
 ⚠️ **不要用裸包名 `dsh-workspace-migrate`**：npm 上的同名包是上游 lij0000-arch 的发布线（当前 0.10.x），不是本仓库。
 
-> **版本对应**：`0.9.2` 起一个构建同时支持 DSH **0.2.x、0.3.x 与 0.4.x**（`engines.dsh`：`>=0.2.1-rc.2 <0.3.0 || >=0.2.2-rc.1 <0.3.0 || >=0.2.3-alpha.1 <0.3.0 || >=0.3.0-rc.1 <0.4.0 || >=0.4.0-alpha.1 <0.5.0`）。0.4 实测基线 0.4.0-rc.1，按工作区的默认环境解析项目目录；0.3 实测基线 0.3.0-rc.4；0.2.x 走保留的 0.7.0 代码路径（快进追加前仍会用运行中 DSH 的构造器试校验）。更旧的构建对应关系：0.8.x 只支持 0.3.x，[v0.7.0](https://github.com/jockerbear/dsh-workspace-migrate/releases/tag/v0.7.0) 只支持 0.2.x。两台机器建议使用同一 DSH 版本；DSH 0.4.0-alpha.2 起会话日志可能带 `environment/change` 事件，0.9.4 起导入端在能读它的宿主上会把事件改写到本机工作区环境，在更旧的宿主上会明确跳过并写明原因（跨版本导入仍会逐会话试校验，读不动的会话会跳过并在报告里写明）；0.9.5 起迁移包还会记录导出端的 DSH 版本，包比本机新时导入前先给一条总告警并建议升级本机。
+> **版本对应**：`0.9.2` 起一个构建同时支持 DSH **0.2.x、0.3.x 与 0.4.x**（`engines.dsh`：`>=0.2.1-rc.2 <0.3.0 || >=0.2.2-rc.1 <0.3.0 || >=0.2.3-alpha.1 <0.3.0 || >=0.3.0-rc.1 <0.4.0 || >=0.4.0-alpha.1 <0.5.0`）。0.4 实测基线 0.4.0-rc.1，按工作区的默认环境解析项目目录；0.3 实测基线 0.3.0-rc.4；0.2.x 走保留的 0.7.0 代码路径（快进追加前仍会用运行中 DSH 的构造器试校验）。更旧的构建对应关系：0.8.x 只支持 0.3.x，[v0.7.0](https://github.com/jockerbear/dsh-workspace-migrate/releases/tag/v0.7.0) 只支持 0.2.x。两台机器建议使用同一 DSH 版本；DSH 0.4.0-alpha.2 起会话日志可能带 `environment/change` 事件，0.9.4 起导入端在能读它的宿主上会把事件改写到本机工作区环境，在更旧的宿主上会明确跳过并写明原因（跨版本导入仍会逐会话试校验，读不动的会话会跳过并在报告里写明）；0.9.5 起迁移包还会记录导出端的 DSH 版本，包比本机新时导入前先给一条总告警并建议升级本机；0.9.6 起粘贴的迁移包路径会先原样尝试、再清理 Windows「复制为路径」的不可见字符，且环境记录只留在本机——二次导入不会再把它误判为分叉，工作区记录丢失后重新导入会补回会话归属。
 
 不想用命令行：设置 → 插件 里安装，或在一个对话里让 agent 用 `plugin_manager` 装这个仓库。装完刷新页面，**设置 → 备份与迁移** 出现即可用。
 

@@ -45,6 +45,18 @@
       },
       "versions": [
         {
+          "version": "0.9.6",
+          "publishTimestamp": 1798390585,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/jockerbear/dsh-workspace-migrate",
+            "commit": "a8f6432e9162364dd40e92b4ace675adcb2ae89d"
+          },
+          "engines": {
+            "dsh": ">=0.2.1-rc.2 <0.3.0 || >=0.2.2-rc.1 <0.3.0 || >=0.2.3-alpha.1 <0.3.0 || >=0.3.0-rc.1 <0.4.0 || >=0.4.0-alpha.1 <0.5.0"
+          }
+        },
+        {
           "version": "0.9.5",
           "publishTimestamp": 1798386973,
           "source": {
