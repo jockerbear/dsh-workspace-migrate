@@ -2,6 +2,19 @@
 
 All notable changes to this project. Versions follow SemVer (`0.x`).
 
+## 0.9.7 — 2026-12-28
+
+### Added
+
+- **Multi-directory workspaces migrate in full** (ported from upstream 0.10.13): DSH 0.4 environments can hold several directories, and until now only the main one travelled. Export writes `workspaces.json` v2 with `directories: [{path, folder}]` — the main directory keeps the historical `safeName(id)` folder so every existing bundle and state key still lines up, extras get `id--index` — copies each directory into its own `files/<folder>`, and records per-directory state under `id::index`. Import derives one target per directory (explicit `remap` → `<rootDir>/<title>--<basename>` → refuse, keeping the SEC-02 stance that bundle paths are never written by default), maps session paths across every directory, creates them all, and writes the full resource list back through `environments.setResources` as a **union** — a directory the operator added locally after the first import is never dropped. Large-file restore and the cwd-containment guard are directory-aware; a host without `setResources` warns and keeps the main directory only.
+- **Inventory and preview expose the directory list**; the export selection list and import preview render extra directories as `附加目录` lines.
+
+### Notes
+
+- Legacy bundles without the `directories` fields keep importing through the id-based main-folder fallback (covered by an explicit regression check); upstream `.dshmig` bundles' folder names are read as-is through the explicit `folder` field. Per-directory remap inputs, per-directory carrying checkboxes and `not-carried.json` remain deferred — the current scope always carries every directory (upstream's default).
+- Regression coverage: 8 new smoke assertions (directory plan, per-directory files/state, inventory field, target derivation + setResources, cwd mapping, union-not-replace, unsupported-host warning, legacy fallback); **282 smoke assertions total**, `migrate-govern.ps1 selftest` 132 items.
+- `engines.dsh` unchanged.
+
 ## 0.9.6 — 2026-12-28
 
 ### Fixed

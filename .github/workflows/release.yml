@@ -60,13 +60,12 @@ jobs:
         run: |
           set -euo pipefail
           cat > release-notes.md <<'EOF'
-          ## 0.9.6 — Upstream 0.10.10–0.10.13 borrow: lineage, pasted paths, membership
+          ## 0.9.7 — Multi-directory workspaces migrate in full
 
-          - **`environment/change` never decides lineage and never travels in an append tail** (upstream 0.10.13): the event is this machine's local state once a full import has retargeted it, so the bundle's copy used to make the *second* update import read as a fork and permanently block fast-forward. `renumberTail` now closes the seq holes the accounting filter can leave mid-tail (index-based renumbering).
-          - **An old host now fast-forwards content from bundles whose prefix carries the event** — the 0.9.4 skip guards only wholesale log writes, because a merge appends content events alone.
-          - **Pasted bundle paths survive Windows "Copy as path" noise** (upstream 0.10.11): the original path wins whenever it exists, then the quote-stripped, bidi/zero-width-free form is tried — at preview, check, import and update-export entries.
-          - **Up-to-date imports restore workspace membership for unowned sessions** (upstream 0.10.13): a workspace record deleted on this machine (DSH keeps the logs) used to leave the session unowned after an idempotent re-import.
-          - Reviewed and deferred: multi-directory workspace port, ZIP64-default transport, `.dshmig` directory scanning, picker-availability UX — see CHANGELOG for reasons. `engines.dsh` unchanged. 274 smoke assertions total, `migrate-govern.ps1 selftest` 132 items.
+          - **Every environment directory travels** (ported from upstream 0.10.13): export writes `workspaces.json` v2 with `directories: [{path, folder}]` — the main directory keeps the historical `safeName(id)` folder, extras get `id--index` — copies each into its own `files/<folder>`, and records per-directory state under `id::index`.
+          - **Import derives one target per directory** (explicit remap → `<rootDir>/<title>--<basename>` → refuse; the SEC-02 stance that bundle paths are never written by default still applies), maps session paths across every directory, creates them all, and writes the full resource list back through `environments.setResources` as a **union** — locally added directories are never dropped. A host without `setResources` warns and keeps the main directory only.
+          - **Inventory and preview expose the directory list**; the export list and import preview render extra directories as `附加目录` lines. Large-file restore and the cwd-containment guard are directory-aware.
+          - Legacy bundles without the fields keep importing through the id-based main-folder fallback. Deferred with reasons in the CHANGELOG: per-directory remap inputs, carrying checkboxes, `not-carried.json`. `engines.dsh` unchanged. 282 smoke assertions total, `migrate-govern.ps1 selftest` 132 items.
           EOF
           {
             echo ""
