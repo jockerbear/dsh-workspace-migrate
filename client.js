@@ -40,6 +40,7 @@ window.__ModuleLoader__.load({
       remap: '路径映射',
       remapHint: '每个项目的目标路径；留空则使用上面的「新根目录」派生。安全默认：不写迁移包记录的原始路径——新根与逐项映射至少填一项，否则拒绝导入。目录不存在会自动创建。',
       from: '原路径',
+      extraDirectory: '附加目录',
       to: '新路径',
       importFiles: '导入项目文件',
       overwrite: '目标目录非空时仍覆盖',
@@ -152,6 +153,7 @@ window.__ModuleLoader__.load({
       remap: 'Path mapping',
       remapHint: 'Target path per project; leave empty to derive it from the new root above. Safety default: never writes to the bundle-recorded original paths — provide a root or per-row targets, otherwise the import is refused. Missing folders are created.',
       from: 'From',
+      extraDirectory: 'Extra directory',
       to: 'To',
       importFiles: 'Import project files',
       overwrite: 'Overwrite when the target folder is not empty',
@@ -720,6 +722,9 @@ window.__ModuleLoader__.load({
                       { style: C.rowText },
                       h('div', { style: C.rowTitle, title: workspace.title }, workspace.title),
                       h('div', { style: C.mono, title: workspace.path }, workspace.path),
+                      ...(workspace.directories || []).slice(1).map((directory, index) =>
+                        h('div', { key: `dir-${index}`, style: C.hint, title: directory.path }, `${t('extraDirectory')}: ${directory.path}`),
+                      ),
                     ),
                     h('span', { style: C.badge }, `${workspace.sessionIds.length} ${t('sessionCount')}`),
                   ),
@@ -1209,6 +1214,13 @@ window.__ModuleLoader__.load({
                         `${t('from')}: ${workspace.path}`,
                       )
                     : h('div', { style: C.hint }, t('sourcePathMissing')),
+                  ...(workspace.directories || []).slice(1).map((directory, index) =>
+                    h(
+                      'div',
+                      { key: `dir-${index}`, style: C.hint, title: directory.path },
+                      `${t('extraDirectory')}: ${directory.path}`,
+                    ),
+                  ),
                   workspace.path
                     ? h(
                         'div',

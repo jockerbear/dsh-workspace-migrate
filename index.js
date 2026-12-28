@@ -291,6 +291,66 @@ export function apply(ctx, config = {}) {
     return workspace && typeof workspace.path === 'string' ? workspace.path.trim() : ''
   }
 
+  /**
+   * Every directory a live workspace owns (0.9.7 · upstream 0.10.13): DSH 0.4
+   * keeps them in the environment's resources, 0.3 and test fakes in .path.
+   */
+  function workspaceDirectories(workspace) {
+    if (!workspace) return []
+    const environmentId = workspace?.defaultEnvironmentId
+    if (environmentId != null) {
+      try {
+        const environment = ctx.workspaceRegistry.environments?.get?.(environmentId)
+        const resources = environment && Array.isArray(environment.resources) ? environment.resources : null
+        if (resources) {
+          const directories = resources.filter((resource) => resource && resource.kind === 'dir' && resource.path).map((resource) => String(resource.path))
+          if (directories.length > 0) return directories
+        }
+        const main = ctx.workspaceRegistry.environments?.mainDirectory?.(environmentId)
+        if (main) return [String(main)]
+      } catch {
+        /* fall through to the pre-0.4 shape */
+      }
+    }
+    const legacy = workspaceDirectory(workspace)
+    return legacy ? [legacy] : []
+  }
+
+  /**
+   * Directory list carried by a bundle's workspaces.json: `path`/`folder`
+   * first (every historical bundle), then `directories: [{path, folder}]`.
+   */
+  function bundleWorkspaceDirectories(workspace) {
+    const result = []
+    const seen = new Set()
+    const add = (value, folder) => {
+      const directoryPath = String(value ?? '')
+      if (!directoryPath) return
+      const key = normalKey(directoryPath)
+      if (seen.has(key)) return
+      seen.add(key)
+      result.push({ path: directoryPath, folder: folder == null ? null : String(folder) })
+    }
+    add(workspace?.path, workspace?.folder)
+    if (Array.isArray(workspace?.directories)) {
+      for (const directory of workspace.directories) {
+        if (directory && typeof directory === 'object') add(directory.path, directory.folder)
+        else add(directory, null)
+      }
+    }
+    return result
+  }
+
+  /** Folder inside files/ for one bundled directory (explicit → legacy → id-based). */
+  function bundleDirectoryFolder(workspace, folder, index) {
+    if (folder) return String(folder)
+    if (index === 0) {
+      if (workspace?.folder) return String(workspace.folder)
+      return safeName(workspace?.id)
+    }
+    return `${safeName(workspace?.id)}--${index}`
+  }
+
   function unresolvedWorkspaceWarning(workspace) {
     const label = workspace.title || String(workspace.id || '未命名')
     return `无法解析工作区「${label}」的项目目录；该项目不会写入源路径，项目文件也无法导出`
@@ -686,14 +746,19 @@ export function apply(ctx, config = {}) {
     }
     const key = normalKey(absolute)
     return targets.some((entry) => {
-      let rootKey
-      try {
-        rootKey = normalKey(resolve(String(entry.target)))
-      } catch {
-        return false
-      }
-      const prefix = rootKey.endsWith(sep) ? rootKey : rootKey + sep
-      return key === rootKey || key.startsWith(prefix)
+      // 0.9.7 · a session may start in ANY directory of its workspace's
+      // environment, so the extra directory targets count as import roots too.
+      const roots = [entry.target, ...(Array.isArray(entry.directories) ? entry.directories.map((directory) => directory.target) : [])]
+      return roots.some((root) => {
+        let rootKey
+        try {
+          rootKey = normalKey(resolve(String(root)))
+        } catch {
+          return false
+        }
+        const prefix = rootKey.endsWith(sep) ? rootKey : rootKey + sep
+        return key === rootKey || key.startsWith(prefix)
+      })
     })
   }
 
@@ -1022,6 +1087,7 @@ export function apply(ctx, config = {}) {
     const workspaces = ctx.workspaceRegistry.list().map((workspace) => ({
       id: workspace.id,
       path: workspaceDirectory(workspace),
+      directories: workspaceDirectories(workspace),
       title: workspace.title,
       createdAt: workspace.createdAt,
       sessionIds: [...workspace.sessionIds].map(String),
@@ -1097,16 +1163,23 @@ export function apply(ctx, config = {}) {
         id: workspace.id,
         path: bundledWorkspacePath(workspace),
         title: workspace.title,
+        folder: typeof workspace.folder === 'string' ? workspace.folder : null,
         sessions: Array.isArray(workspace.sessionIds) ? workspace.sessionIds.length : 0,
         hasFiles: true,
+        directories: bundleWorkspaceDirectories(workspace).map((directory) => ({ path: directory.path, folder: directory.folder })),
       }))
     } catch {
       workspaces = []
     }
     const sizes = {}
     for (const workspace of workspaces) {
-      const files = join(dir, 'files', safeName(workspace.id))
-      sizes[workspace.id] = (await pathExists(files)) ? await dirSize(files) : 0
+      let total = 0
+      const plan = workspace.directories ?? []
+      for (let index = 0; index < plan.length; index += 1) {
+        const files = join(dir, 'files', bundleDirectoryFolder(workspace, plan[index].folder, index))
+        if (await pathExists(files)) total += await dirSize(files)
+      }
+      sizes[workspace.id] = total
     }
     let plugins = []
     try {
@@ -1663,20 +1736,57 @@ export function apply(ctx, config = {}) {
 
     const sets = await readRegistrySets(home)
     const workspaceDirs = new Map(selected.map((workspace) => [String(workspace.id), workspaceDirectory(workspace)]))
+    // 0.9.7 · one folder per project directory inside the bundle (upstream
+    // 0.10.13): the main directory keeps the historical safeName(id) folder so
+    // every existing bundle and state.json key still lines up, extras get
+    // "<id>--<index>". Folder names are deterministic, so an update of our own
+    // bundle re-derives them; a foreign bundle's folders are remembered here
+    // for the stale-tree cleanup below.
+    const directoryPlans = new Map()
+    for (const workspace of selected) {
+      const id = String(workspace.id)
+      const paths = workspaceDirectories(workspace)
+      const plan = (paths.length > 0 ? paths : workspaceDirs.get(id) ? [workspaceDirs.get(id)] : []).map((path, index) => ({
+        path,
+        folder: index === 0 ? safeName(id) : `${safeName(id)}--${index}`,
+      }))
+      directoryPlans.set(id, plan)
+    }
+    const previousFolders = new Map()
+    if (updating) {
+      try {
+        const previousDoc = JSON.parse(await fsp.readFile(join(dir, 'workspaces.json'), 'utf8'))
+        for (const item of previousDoc.workspaces ?? []) {
+          if (!item || !item.id) continue
+          const plan = bundleWorkspaceDirectories(item)
+          plan.forEach((directory, index) => {
+            if (directory.folder) previousFolders.set(index === 0 ? String(item.id) : `${String(item.id)}::${index}`, String(directory.folder))
+          })
+        }
+      } catch {
+        /* a missing or older document just means deterministic folder names */
+      }
+    }
     const fileWarnings = []
     for (const workspace of selected) {
       if (!workspaceDirs.get(String(workspace.id))) fileWarnings.push(unresolvedWorkspaceWarning(workspace))
     }
     const workspaceDoc = {
-      version: 1,
+      version: 2,
       order: selected.map((workspace) => String(workspace.id)),
-      workspaces: selected.map((workspace) => ({
-        id: String(workspace.id),
-        path: workspaceDirs.get(String(workspace.id)) ?? null,
-        title: workspace.title,
-        createdAt: workspace.createdAt ?? null,
-        sessionIds: [...workspace.sessionIds].map(String).filter((id) => includedIds.has(id)),
-      })),
+      workspaces: selected.map((workspace) => {
+        const id = String(workspace.id)
+        const plan = directoryPlans.get(id) ?? []
+        return {
+          id,
+          path: plan[0]?.path ?? workspaceDirs.get(id) ?? null,
+          title: workspace.title,
+          folder: safeName(id),
+          directories: plan.map((directory) => ({ path: directory.path, folder: directory.folder })),
+          createdAt: workspace.createdAt ?? null,
+          sessionIds: [...workspace.sessionIds].map(String).filter((id) => includedIds.has(id)),
+        }
+      }),
       archived: sets.archived.filter((id) => includedIds.has(id)),
       pinned: sets.pinned.filter((id) => includedIds.has(id)),
     }
@@ -1705,25 +1815,31 @@ export function apply(ctx, config = {}) {
     // content still in the cloud (see listOfflineFiles). Reported once too.
     const offlineSkips = new Set()
     const recordOfflineSkip = (relative) => offlineSkips.add(String(relative))
+    const copyJobs = []
     for (const workspace of selected) {
       if (!options.includeFiles) break
-      const source = workspaceDirs.get(String(workspace.id))
-      if (!source) {
+      const plan = directoryPlans.get(String(workspace.id)) ?? []
+      if (plan.length === 0) {
         // Unresolved directories were already reported in fileWarnings.
         task.done += 1
         continue
       }
+      plan.forEach((directory, index) => copyJobs.push({ workspace, directory, index, isLast: index === plan.length - 1 }))
+    }
+    for (const { workspace, directory, index: directoryIndex, isLast } of copyJobs) {
+      const source = directory.path
+      const stateKey = directoryIndex === 0 ? String(workspace.id) : `${String(workspace.id)}::${directoryIndex}`
       if (!(await pathExists(source))) {
         fileWarnings.push(`跳过不存在的项目目录：${workspace.title}（${source}）`)
-        task.done += 1
+        if (isLast) task.done += 1
         continue
       }
       if (await isInside(outDir, source)) {
         fileWarnings.push(`导出目录位于项目「${workspace.title}」内部，已跳过它的文件复制，避免把导出包复制进自己`)
-        task.done += 1
+        if (isLast) task.done += 1
         continue
       }
-      const dest = join(dir, 'files', safeName(workspace.id))
+      const dest = join(dir, 'files', directory.folder)
       const probe = await listOfflineFiles(source, excludes)
       for (const warning of probe.warnings) {
         fileWarnings.push(`项目「${workspace.title}」：${warning}`)
@@ -1732,13 +1848,13 @@ export function apply(ctx, config = {}) {
       const current = await walkFiles(source, excludes, recordCredentialSkip, offline, recordOfflineSkip)
       const stageLarge = async (relative, info, reason) => {
         const from = join(source, relative)
-        const to = join(largeStage, 'files', safeName(workspace.id), ...relative.split('/'))
+        const to = join(largeStage, 'files', directory.folder, ...relative.split('/'))
         await retryFs(() => fsp.mkdir(dirname(to), { recursive: true }), 'large-mkdir')
         await retryFs(() => fsp.copyFile(from, to), 'large-copy')
-        largeEntries.push({ workspaceId: String(workspace.id), title: workspace.title, path: relative, size: info[0], reason })
+        largeEntries.push({ workspaceId: String(workspace.id), title: workspace.title, folder: directory.folder, path: relative, size: info[0], reason })
       }
       if (updating) {
-        const previousFiles = previousState.files?.[workspace.id] ?? {}
+        const previousFiles = previousState.files?.[stateKey] ?? {}
         // A file an earlier export packed is a placeholder now: keep its
         // packaged copy. Skipping must never shrink a bundle — the operator
         // read "not packed", not "delete what you already have".
@@ -1827,11 +1943,13 @@ export function apply(ctx, config = {}) {
           bytesCopied += info[0]
         }
       }
-      filesState[workspace.id] = Object.fromEntries(current)
-      task.done += 1
-      task.message = updating
-        ? `增量更新：${workspace.title}（变更 ${filesCopied}，未变 ${filesUnchanged}）`
-        : `已复制项目文件：${workspace.title}`
+      filesState[stateKey] = Object.fromEntries(current)
+      if (isLast) {
+        task.done += 1
+        task.message = updating
+          ? `增量更新：${workspace.title}（变更 ${filesCopied}，未变 ${filesUnchanged}）`
+          : `已复制项目文件：${workspace.title}`
+      }
     }
     // Credential files are withheld silently nowhere: the operator must know a
     // project path contained one (they may need to move it by hand instead of
@@ -1850,14 +1968,27 @@ export function apply(ctx, config = {}) {
       )
     }
     if (updating) {
-      for (const oldId of Object.keys(previousState.files ?? {})) {
-        if (filesState[oldId]) continue
+      for (const oldKey of Object.keys(previousState.files ?? {})) {
+        const separatorIndex = oldKey.indexOf('::')
+        const oldId = separatorIndex === -1 ? oldKey : oldKey.slice(0, separatorIndex)
+        const oldIndex = separatorIndex === -1 ? 0 : Number(oldKey.slice(separatorIndex + 2))
+        const oldFolderFromKey = Number.isInteger(oldIndex) && oldIndex > 0 ? `${safeName(oldId)}--${oldIndex}` : safeName(oldId)
+        const oldFolder = previousFolders.get(oldKey) ?? oldFolderFromKey
+        if (filesState[oldKey]) {
+          // A foreign bundle may carry a different folder for the same key;
+          // this run's deterministic folder now owns the content — drop the
+          // old tree so an update of that bundle does not keep both copies.
+          if (previousFolders.has(oldKey) && normalKey(previousFolders.get(oldKey)) !== normalKey(oldFolderFromKey)) {
+            await retryFs(() => fsp.rm(join(dir, 'files', previousFolders.get(oldKey)), { recursive: true, force: true }), 'files-remove-foreign')
+          }
+          continue
+        }
         // Fork audit fix (SEC-01): ids come from state.json — validate before rm.
         if (!isSafePathSegment(oldId)) {
           fileWarnings.push(`增量清理跳过非法项目 id：${oldId}`)
           continue
         }
-        await retryFs(() => fsp.rm(join(dir, 'files', safeName(oldId)), { recursive: true, force: true }), 'files-remove-tree')
+        await retryFs(() => fsp.rm(join(dir, 'files', oldFolder), { recursive: true, force: true }), 'files-remove-tree')
       }
     }
 
@@ -3203,6 +3334,52 @@ export function apply(ctx, config = {}) {
       }
     }
 
+    // 0.9.7 · every bundled directory gets its own target (upstream 0.10.13).
+    // Main keeps the rules above; extras take an explicit remap, else derive
+    // <rootDir>/<title>--<basename> under the same root, else refuse — SEC-02
+    // (never write bundle-supplied paths by default) covers附加目录 too.
+    const rootPrefix = rootDir ? (() => { const key = normalKey(resolve(rootDir)); return key.endsWith(sep) ? key : key + sep })() : ''
+    for (const entry of targets) {
+      const plan = bundleWorkspaceDirectories(entry.source)
+      entry.directories = plan.map((directory, index) => ({
+        source: directory.path,
+        target: index === 0 ? entry.target : null,
+        folder: directory.folder,
+        index,
+      }))
+      for (let index = 1; index < plan.length; index += 1) {
+        const directory = plan[index]
+        const override =
+          directory.path && Object.prototype.hasOwnProperty.call(remapInput, directory.path)
+            ? String(remapInput[directory.path] ?? '').trim()
+            : ''
+        let directoryTarget
+        if (override) {
+          directoryTarget = resolve(normalizeTargetPath(override))
+        } else if (rootDir) {
+          const label = safeSegment(entry.source.title || (entry.source.path ? basename(entry.source.path) : ''), entry.source.id)
+          const base = `${label}--${safeSegment(basename(directory.path) || `dir-${index + 1}`, `dir-${index + 1}`)}`
+          let candidate = join(rootDir, base)
+          let suffix = 2
+          while (usedTargets.has(normalKey(resolve(candidate)))) {
+            candidate = join(rootDir, `${base}-${suffix}`)
+            suffix += 1
+          }
+          const key = normalKey(resolve(candidate))
+          if (!key.startsWith(rootPrefix)) throw new Error(`附加目录目标越出导入根目录：${candidate}`)
+          directoryTarget = candidate
+        } else {
+          throw new Error(
+            `迁移包为项目「${entry.source.title || entry.source.id}」携带附加目录 ${directory.path}；未指定导入目标，请填写「新根目录」或为该目录提供显式目标（remap）`,
+          )
+        }
+        const directoryKey = normalKey(resolve(directoryTarget))
+        if (usedTargets.has(directoryKey)) throw new Error(`附加目录的目标路径与其它目录冲突：${directoryTarget}`)
+        usedTargets.add(directoryKey)
+        entry.directories[index].target = directoryTarget
+      }
+    }
+
     const manifestSessions = Array.isArray(manifest.sessions) ? manifest.sessions : []
     // Per-workspace mappings: two DSH 0.4 workspaces may legitimately share a
     // directory (and a pathless old bundle may contain two workspaces whose
@@ -3268,6 +3445,15 @@ export function apply(ctx, config = {}) {
           if (normalKey(trimSep(from)) === normalKey(trimSep(entry.target))) continue
           addOwnPair(from, entry.target)
         }
+      }
+      for (const directory of entry.directories ?? []) {
+        // The main source→target pair is already in (or intentionally absent
+        // from) the block above; extras join here, and a pathless main joins
+        // through this loop too because its own block had no path to pair.
+        if (directory.index === 0 && entry.source.path) continue
+        if (!directory.source || !directory.target) continue
+        if (normalKey(trimSep(directory.source)) === normalKey(trimSep(directory.target))) continue
+        addOwnPair(directory.source, directory.target)
       }
       for (const extra of extraPairs) {
         const key = normalKey(trimSep(extra.from))
@@ -3343,7 +3529,39 @@ export function apply(ctx, config = {}) {
     for (const entry of targets) {
       try {
         await fsp.mkdir(entry.target, { recursive: true })
+        for (const directory of entry.directories ?? []) {
+          if (directory.index === 0 || !directory.target) continue
+          await fsp.mkdir(directory.target, { recursive: true })
+        }
         const entity = await ctx.workspaceRegistry.create(entry.target, entry.source.title)
+        if ((entry.directories?.length ?? 0) > 1) {
+          const environmentStore = ctx.workspaceRegistry.environments
+          if (environmentStore && typeof environmentStore.setResources === 'function' && entity.defaultEnvironmentId != null) {
+            const resources = (entry.directories ?? []).filter((directory) => directory.target).map((directory) => ({ kind: 'dir', path: directory.target }))
+            if (preExisting.has(String(entity.id))) {
+              // Re-importing into an existing workspace must not remove extra
+              // directories the operator added locally after the first import.
+              const seen = new Set(resources.map((resource) => normalKey(resource.path)))
+              const current = typeof environmentStore.get === 'function' ? environmentStore.get(entity.defaultEnvironmentId) : null
+              for (const resource of current?.resources ?? []) {
+                if (!resource || resource.kind !== 'dir' || !resource.path) continue
+                const key = normalKey(resource.path)
+                if (seen.has(key)) continue
+                seen.add(key)
+                resources.push({ kind: 'dir', path: String(resource.path) })
+              }
+            }
+            try {
+              await environmentStore.setResources(entity.defaultEnvironmentId, resources)
+            } catch (error) {
+              report.warnings.push(
+                `项目「${entry.source.title}」的附加目录设置失败（${entry.target}）：${error instanceof Error ? error.message : String(error)}`,
+              )
+            }
+          } else {
+            report.warnings.push(`当前 DSH 不支持多目录环境，项目「${entry.source.title}」只保留了主目录`)
+          }
+        }
         if (entry.source.title && entity.title !== entry.source.title && !preExisting.has(String(entity.id))) {
           try {
             await entity.setTitle(entry.source.title)
@@ -3351,13 +3569,14 @@ export function apply(ctx, config = {}) {
             /* rename is cosmetic; keep the created title */
           }
         }
-        created.push({ source: entry.source, entity, target: entry.target, pairs: entry.pairs })
+        created.push({ source: entry.source, entity, target: entry.target, pairs: entry.pairs, directories: entry.directories ?? [] })
         if (!preExisting.has(String(entity.id))) createdWorkspaces.add(String(entity.id))
         report.workspaces.push({
           id: String(entity.id),
           path: entry.target,
           title: entity.title,
           from: entry.source.path || null,
+          directories: (entry.directories ?? []).map((directory) => directory.target).filter(Boolean),
         })
       } catch (error) {
         report.warnings.push(
@@ -3675,24 +3894,30 @@ export function apply(ctx, config = {}) {
 
     if (options.includeFiles) {
       for (const entry of created) {
-        const source = join(dir, 'files', safeName(entry.source.id))
-        if (!(await pathExists(source))) continue
-        try {
-          // 0.9.0 · upstream 0.10.9 (#14): a copy pair whose real paths
-          // contain one another would recurse into its own destination.
-          if (await pathsIntersect(entry.target, source)) {
-            report.fileSkips.push({ path: entry.target, reason: '目标目录与包内来源互含，已跳过文件复制（防递归）' })
-            continue
+        const plan = entry.directories?.length
+          ? entry.directories
+          : [{ source: entry.source.path, target: entry.target, folder: null, index: 0 }]
+        for (const directory of plan) {
+          const folder = bundleDirectoryFolder(entry.source, directory.folder, directory.index ?? 0)
+          const source = join(dir, 'files', folder)
+          if (!(await pathExists(source))) continue
+          try {
+            // 0.9.0 · upstream 0.10.9 (#14): a copy pair whose real paths
+            // contain one another would recurse into its own destination.
+            if (await pathsIntersect(directory.target, source)) {
+              report.fileSkips.push({ path: directory.target, reason: '目标目录与包内来源互含，已跳过文件复制（防递归）' })
+              continue
+            }
+            const items = await fsp.readdir(directory.target)
+            if (items.length > 0 && !options.overwriteFiles) {
+              report.fileSkips.push({ path: directory.target, reason: '目标目录非空，已跳过文件复制' })
+              continue
+            }
+            await fsp.cp(source, directory.target, { recursive: true, force: true })
+            report.filesCopied += 1
+          } catch (error) {
+            report.warnings.push(`复制项目文件失败：${directory.target}（${error instanceof Error ? error.message : String(error)}）`)
           }
-          const items = await fsp.readdir(entry.target)
-          if (items.length > 0 && !options.overwriteFiles) {
-            report.fileSkips.push({ path: entry.target, reason: '目标目录非空，已跳过文件复制' })
-            continue
-          }
-          await fsp.cp(source, entry.target, { recursive: true, force: true })
-          report.filesCopied += 1
-        } catch (error) {
-          report.warnings.push(`复制项目文件失败：${entry.target}（${error instanceof Error ? error.message : String(error)}）`)
         }
       }
     }
@@ -3717,11 +3942,20 @@ export function apply(ctx, config = {}) {
             report.largeFilesMissing.push({ ...item, reason: '清单项无对应项目，无法还原' })
             continue
           }
+          const itemFolder = typeof item.folder === 'string' && item.folder ? item.folder : null
+          const folder = itemFolder ?? bundleDirectoryFolder({ id: workspaceId }, null, 0)
+          let baseTarget = targetEntry.target
+          if (itemFolder) {
+            const match = (targetEntry.directories ?? []).find(
+              (directory) => bundleDirectoryFolder(targetEntry.source, directory.folder, directory.index ?? 0) === itemFolder,
+            )
+            if (match?.target) baseTarget = match.target
+          }
           let from
           let to
           try {
-            from = safeJoinUnder(join(largeRoot, 'files', safeName(workspaceId)), relative)
-            to = safeJoinUnder(targetEntry.target, relative)
+            from = safeJoinUnder(join(largeRoot, 'files', folder), relative)
+            to = safeJoinUnder(baseTarget, relative)
           } catch {
             report.largeFilesMissing.push({ ...item, reason: '清单路径非法，已跳过' })
             continue
