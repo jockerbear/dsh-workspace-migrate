@@ -1463,10 +1463,23 @@ window.__ModuleLoader__.load({
 
     /** Optional directory-picking chain: remote seat first, catalogued seat after. */
     function createPickDirectory(ctx) {
-      const remotePicker = () => {
+      // DSH 0.4.0-alpha.1 renamed associated service keys from `ns.name` to
+      // `ns:name`; the dot form still resolves silently today but a later
+      // breaking release removes it. Probe the colon key first, then the dot
+      // key, then the `remote` namespace — each probe isolated so one missing
+      // or throwing seat can never mask the fallbacks behind it.
+      const seat = (key) => {
         try {
-          const direct = ctx.get('remote.directoryPicker')
-          if (direct && typeof direct.pick === 'function') return direct
+          const found = ctx.get(key)
+          return found && typeof found.pick === 'function' ? found : null
+        } catch {
+          return null
+        }
+      }
+      const remotePicker = () => {
+        const direct = seat('remote:directoryPicker') || seat('remote.directoryPicker')
+        if (direct) return direct
+        try {
           const remote = ctx.get('remote')
           const nested = remote && remote.directoryPicker
           if (nested && typeof nested.pick === 'function') return nested
