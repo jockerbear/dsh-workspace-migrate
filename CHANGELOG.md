@@ -2,7 +2,7 @@
 
 All notable changes to this project. Versions follow SemVer (`0.x`).
 
-## 0.9.7-local.1 — 2026-12-30
+## 0.9.8 — 2026-12-30
 
 ### Fixed
 
@@ -12,7 +12,8 @@ All notable changes to this project. Versions follow SemVer (`0.x`).
 
 - Regression coverage: 2 new smoke assertions (colon-key probe ordered first, dot-key + `remote` namespace fallbacks kept); **284 smoke assertions total**, `migrate-govern.ps1 selftest` 132 items. The picker seat itself is UI-only and cannot be driven headless, so the contract is held at source level.
 - `engines.dsh` unchanged — one build still covers DSH 0.2.x–0.4.x; re-verified on DSH **0.4.1-alpha.1** (bundle `fiberPhase=active`, live `dsh_migrate_status` / `dsh_migrate_export` dry-run both clean).
-- Local build: not tagged, not pushed, no market entry — GitHub Release and market PR stay on the 0.9.7 line until a publish is requested.
+- Released as `v0.9.8` so every machine picks the picker fix up from the Release tarball; the intermediate `0.9.7-local.1` build never shipped and keeps no index entry.
+
 ## 0.9.7 — 2026-12-28
 
 ### Added
