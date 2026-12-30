@@ -2,6 +2,17 @@
 
 All notable changes to this project. Versions follow SemVer (`0.x`).
 
+## 0.9.7-local.1 — 2026-12-30
+
+### Fixed
+
+- **Directory picker probes the colon associated key first**: DSH 0.4.0-alpha.1 renamed associated service keys from `ns.name` to `ns:name`, and the dot form — which the client seat still used at `client.js` — is accepted only silently today and will be removed in a later breaking release. The seat probe now tries `remote:directoryPicker` first and keeps `remote.directoryPicker` plus the `remote` namespace behind it, with every probe isolated so one missing or throwing seat can no longer mask the fallbacks that follow it. The `uiWorkspace.pickDirectory()` catalogued fallback is unchanged.
+
+### Notes
+
+- Regression coverage: 2 new smoke assertions (colon-key probe ordered first, dot-key + `remote` namespace fallbacks kept); **284 smoke assertions total**, `migrate-govern.ps1 selftest` 132 items. The picker seat itself is UI-only and cannot be driven headless, so the contract is held at source level.
+- `engines.dsh` unchanged — one build still covers DSH 0.2.x–0.4.x; re-verified on DSH **0.4.1-alpha.1** (bundle `fiberPhase=active`, live `dsh_migrate_status` / `dsh_migrate_export` dry-run both clean).
+- Local build: not tagged, not pushed, no market entry — GitHub Release and market PR stay on the 0.9.7 line until a publish is requested.
 ## 0.9.7 — 2026-12-28
 
 ### Added
