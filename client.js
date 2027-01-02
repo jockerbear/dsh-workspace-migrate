@@ -23,6 +23,8 @@ window.__ModuleLoader__.load({
       attachments: '同时打包图片附件',
       pack: '压缩为单文件 zip（推荐）',
       packHint: '同步盘只放 1 个压缩包 + 1 行哈希，推送/拉取出错概率最小；导入时自动解压。取消勾选则输出文件夹形态。',
+      largeOutside: '超大文件不进包（兼容 FAT32）',
+      largeOutsideHint: '新导出时超过 4 GiB 的文件默认直接打进迁移包（ZIP64）；勾选后放包旁 .large/ 目录，适合 FAT32 U 盘或旧解压工具。增量更新沿用原包策略。',
       outDir: '导出位置',
       outDirHint: '留空则写到导出默认目录（见输入框提示）；导出后会记住本次填写，下次自动填入。',
       startExport: '开始导出',
@@ -136,6 +138,8 @@ window.__ModuleLoader__.load({
       attachments: 'Include image attachments',
       pack: 'Pack as a single .zip (recommended)',
       packHint: 'Puts one archive plus a one-line hash on the sync drive — the smallest push/pull error surface. Import extracts it automatically. Clear to write a folder bundle instead.',
+      largeOutside: 'Keep oversized files outside the bundle (FAT32)',
+      largeOutsideHint: 'New exports pack files over 4 GiB into the ZIP64 bundle by default; checking stages them in a .large/ folder beside it instead. Updates keep the bundle’s own policy.',
       outDir: 'Export location',
       outDirHint: 'Empty writes to the default export directory (shown in the field); your entry is remembered and pre-filled next time.',
       startExport: 'Start export',
@@ -632,6 +636,7 @@ window.__ModuleLoader__.load({
       const [includePlugins, setIncludePlugins] = useState(false)
       const [attachmentsReferenced, setAttachmentsReferenced] = useState(true)
       const [pack, setPack] = useState(true)
+      const [oversizedOutside, setOversizedOutside] = useState(false)
       const [outDir, setOutDir] = useState('')
       const [updateTarget, setUpdateTarget] = useState('')
       const [cleanupNote, setCleanupNote] = useState(null)
@@ -742,6 +747,8 @@ window.__ModuleLoader__.load({
           h('label', { style: C.label }, h(Checkbox, { checked: includePlugins, onChange: setIncludePlugins }), t('includePlugins')),
           h('label', { style: C.label }, h(Checkbox, { checked: pack, onChange: setPack }), t('pack')),
           h('div', { style: C.hint }, t('packHint')),
+          h('label', { style: C.label }, h(Checkbox, { checked: oversizedOutside, onChange: setOversizedOutside }), t('largeOutside')),
+          h('div', { style: C.hint }, t('largeOutsideHint')),
           h('div', { style: { display: 'flex', flexDirection: 'column', gap: 5 } },
             h('div', { style: C.hint }, t('outDir')),
             h(
@@ -774,6 +781,7 @@ window.__ModuleLoader__.load({
                     includePlugins,
                     attachmentsMode,
                     pack,
+                    oversizedOutside,
                     outDir: outDir.trim() || null,
                   }),
               },

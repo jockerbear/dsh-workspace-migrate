@@ -2,6 +2,22 @@
 
 All notable changes to this project. Versions follow SemVer (`0.x`).
 
+## 0.9.9 — 2027-01-02
+
+### Changed
+
+- **Oversized files ride in the bundle by default** (upstream 0.10.13): the 4 GiB single-file / whole-bundle envelope no longer applies unless the operator opts in. `maxFileBytes` / `maxBundleBytes` now default to *no limit* — an explicit config keeps the old staging/warning at that ceiling, and a new export option `oversizedOutside` (UI: 「超大文件不进包（兼容 FAT32）」, unchecked by default) restores the old 4 GiB-1 `.large/` staging without any config. ZIP64 packing already covered the archive side (0.9.0 · upstream 0.10.7 #12), project-file copies were already kernel-streaming `fsp.copyFile`, and the update "unchanged" comparison already hashes through the streaming `sha256File`, so the larger payloads add no memory regression.
+
+### Fixed
+
+- **An update that packs nothing oversized cleans a stale `large-files.json`** (upstream 0.10.13): the manifest used to survive a policy switch, sending the importer looking for a `.large/` payload the bundle no longer pairs with. The sibling `.large/` directory, if any, is ignored without a manifest and self-heals on the next staged export.
+
+### Notes
+
+- An update that omits `oversizedOutside` inherits the bundle's own policy (same rule as `includeFiles`); `manifest.options.oversizedOutside` records it, and the model tool exposes the same option.
+- Regression coverage: 9 new smoke assertions (default packs everything, browser-route plumbing, policy inheritance, stale-manifest cleanup, explicit-config precedence, three source contracts); **293 smoke assertions total**, `migrate-govern.ps1 selftest` 132 items.
+- `engines.dsh` unchanged — one build still covers DSH 0.2.x–0.4.x; re-verified on DSH **0.4.1-alpha.2**.
+
 ## 0.9.8 — 2026-12-30
 
 ### Fixed

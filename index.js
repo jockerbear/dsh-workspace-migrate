@@ -17,6 +17,9 @@ const execFileAsync = promisify(execFile)
  */
 
 const ROUTE_PREFIX = '/api/dsh-migrate'
+// 0.9.9 · upstream 0.10.13: no default 4 GiB envelope — this ceiling applies
+// only when the operator opts out of packing oversized files (FAT32 compat).
+const FAT32_MAX_FILE_BYTES = 4 * 1024 * 1024 * 1024 - 1
 const BUNDLE_SCHEMA = 1
 const BUNDLE_KIND = 'dsh-migration-bundle'
 const DEFAULT_EXCLUDES = ['node_modules', '.git', '.venv', 'venv', '__pycache__', '.cache', '.pnpm-store', 'dist', '.next']
@@ -197,13 +200,15 @@ export function apply(ctx, config = {}) {
     typeof config.defaultOutDir === 'string' && config.defaultOutDir.trim()
       ? resolve(config.defaultOutDir.trim())
       : null
-  // Oversized project files never ride in the archive (a zip entry and the
-  // transport envelope top out at 4 GiB); they are staged next to the bundle
-  // with a manifest instead (upstream 0.10.2 `.large/` mechanism).
-  const maxFileBytes =
-    typeof config.maxFileBytes === 'number' && config.maxFileBytes > 0 ? Math.floor(config.maxFileBytes) : 4 * 1024 * 1024 * 1024 - 1
-  const maxBundleBytes =
-    typeof config.maxBundleBytes === 'number' && config.maxBundleBytes > 0 ? Math.floor(config.maxBundleBytes) : 4 * 1024 * 1024 * 1024 - 1
+  // 0.9.9 · upstream 0.10.13: no default 4 GiB envelope — oversized project
+  // files ride in the ZIP64 archive. An explicit maxFileBytes/maxBundleBytes
+  // config keeps the old staging/warning at that ceiling, and the per-export
+  // `oversizedOutside` option (FAT32 compat) restores the 4 GiB-1 staging
+  // without any config (upstream 0.10.2 `.large/` mechanism kept as fallback).
+  const explicitMaxFileBytes =
+    typeof config.maxFileBytes === 'number' && config.maxFileBytes > 0 ? Math.floor(config.maxFileBytes) : null
+  const explicitMaxBundleBytes =
+    typeof config.maxBundleBytes === 'number' && config.maxBundleBytes > 0 ? Math.floor(config.maxBundleBytes) : null
   const tasks = new Map()
   // Rollback may only remove what THIS process created, so a stray or forged
   // request can never delete an unrelated session or project registration.
@@ -1509,6 +1514,15 @@ export function apply(ctx, config = {}) {
     options.includeFiles = options.includeFiles === true
     options.includeAttachments = options.includeAttachments === true
     if (options.attachmentsMode !== 'all' && options.attachmentsMode !== 'referenced') options.attachmentsMode = 'referenced'
+    // 0.9.9 · upstream 0.10.13: an update inherits the bundle's oversized
+    // policy when the caller omits it (same rule as includeFiles above).
+    if (updating && options.oversizedOutside === undefined && typeof bundleOptions?.oversizedOutside === 'boolean') {
+      options.oversizedOutside = bundleOptions.oversizedOutside
+    }
+    options.oversizedOutside = options.oversizedOutside === true
+    // Per-export staging ceiling: explicit config wins; otherwise the FAT32
+    // opt-out restores the old 4 GiB-1 ceiling; the default packs everything.
+    const ceiling = explicitMaxFileBytes != null ? explicitMaxFileBytes : options.oversizedOutside ? FAT32_MAX_FILE_BYTES : null
 
     // Fork patch P1: a dry run must not touch the filesystem or the live
     // library — skip the flush, the mkdir, and every write below.
@@ -1879,8 +1893,8 @@ export function apply(ctx, config = {}) {
           } catch {
             continue
           }
-          if (info[0] > maxFileBytes) {
-            await stageLarge(relative, info, `单文件 ${info[0]} 字节超过上限 ${maxFileBytes}`)
+          if (ceiling != null && info[0] > ceiling) {
+            await stageLarge(relative, info, `单文件 ${info[0]} 字节超过上限 ${ceiling}`)
             await retryFs(() => fsp.rm(target, { force: true }), 'files-remove-oversize')
             continue
           }
@@ -1933,8 +1947,8 @@ export function apply(ctx, config = {}) {
           } catch {
             continue
           }
-          if (info[0] > maxFileBytes) {
-            await stageLarge(relative, info, `单文件 ${info[0]} 字节超过上限 ${maxFileBytes}`)
+          if (ceiling != null && info[0] > ceiling) {
+            await stageLarge(relative, info, `单文件 ${info[0]} 字节超过上限 ${ceiling}`)
             continue
           }
           await retryFs(() => fsp.mkdir(dirname(target), { recursive: true }), 'files-mkdir')
@@ -1999,13 +2013,20 @@ export function apply(ctx, config = {}) {
         () =>
           fsp.writeFile(
             join(dir, 'large-files.json'),
-            JSON.stringify({ version: 1, maxFileBytes, entries: largeEntries }, null, 2),
+            JSON.stringify({ version: 1, maxFileBytes: ceiling, entries: largeEntries }, null, 2),
           ),
         'large-files.json',
       )
       fileWarnings.push(
         `${largeEntries.length} 个超大文件未进包，已放在 <包名>.large/（${largeEntries.slice(0, 3).map((entry) => entry.path).join('、')}${largeEntries.length > 3 ? ' 等' : ''}）；导入时把 .large/ 目录与迁移包放在一起即可自动还原。`,
       )
+    } else if (updating && (await pathExists(join(dir, 'large-files.json')))) {
+      // 0.9.9 · upstream 0.10.13: this update packed no oversized files — a
+      // stale manifest would send the importer looking for a .large/ payload
+      // the bundle no longer pairs with. Remove it (the sibling .large/ dir,
+      // if any, is ignored without a manifest and self-heals on the next
+      // staged export).
+      await retryFs(() => fsp.rm(join(dir, 'large-files.json'), { force: true }), 'large-files-remove')
     }
 
     let attachmentsBytes = 0
@@ -2132,9 +2153,9 @@ export function apply(ctx, config = {}) {
       )
     }
     const totalBytes = bytes + filesBytes + attachmentsBytes
-    if (totalBytes > maxBundleBytes) {
+    if (explicitMaxBundleBytes != null && totalBytes > explicitMaxBundleBytes) {
       fileWarnings.push(
-        `迁移包内容合计 ${totalBytes} 字节超过建议上限 ${maxBundleBytes}：本插件的 zip 已支持 ZIP64，但部分旧解压工具可能打不开，建议缩小导出范围或分批导出`,
+        `迁移包内容合计 ${totalBytes} 字节超过建议上限 ${explicitMaxBundleBytes}：本插件的 zip 已支持 ZIP64，但部分旧解压工具可能打不开，建议缩小导出范围或分批导出`,
       )
     }
     const manifest = {
@@ -2156,6 +2177,7 @@ export function apply(ctx, config = {}) {
         includeAttachments: Boolean(options.includeAttachments),
         includePlugins: Boolean(pluginManifest),
         attachmentsMode: options.attachmentsMode === 'all' ? 'all' : 'referenced',
+        oversizedOutside: Boolean(options.oversizedOutside),
       },
       largeFiles: largeEntries.length,
       excludes: [...excludes],
@@ -4247,6 +4269,10 @@ export function apply(ctx, config = {}) {
             type: 'boolean',
             description: 'Also record the source profile plugin list as plugins.json (records only, never installs). Default false; updates keep the bundle state.',
           },
+          oversizedOutside: {
+            type: 'boolean',
+            description: 'Stage files over 4 GiB beside the bundle (.large/) instead of packing them (FAT32 compat). Default false — oversized files ride in the ZIP64 archive; updates inherit the bundle’s policy when omitted.',
+          },
           workspaceIds: { type: 'array', items: { type: 'string' }, description: 'Restrict the export to these workspace ids; default all.' },
         },
         additionalProperties: false,
@@ -4302,6 +4328,7 @@ export function apply(ctx, config = {}) {
           // Omitted means "keep the bundle's own state" on update — mapping it
           // to false would silently delete an existing plugins.json.
           includePlugins: args.includePlugins === true ? true : args.includePlugins === false ? false : undefined,
+          oversizedOutside: args.oversizedOutside === true ? true : args.oversizedOutside === false ? false : undefined,
           workspaceIds: Array.isArray(args.workspaceIds) ? args.workspaceIds.map(String) : undefined,
         }
         const task = startTask('export')
