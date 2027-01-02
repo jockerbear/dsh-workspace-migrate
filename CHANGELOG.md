@@ -2,6 +2,24 @@
 
 All notable changes to this project. Versions follow SemVer (`0.x`).
 
+## 0.10.0 — 2027-01-02
+
+### Added
+
+- **Per-directory carrying with `not-carried.json`** (upstream 0.10.13): every extra workspace directory can be left out of a new export. The export list renders a checkbox per extra directory (main always travels), the new `carryDirectories` option (`{ workspaceId: [0, 1, …] }`) carries the selection through the browser route and the model tool, and `workspaces.json` records a `carried` flag per directory. Skipped directories keep their record — order, path mapping and session routing are untouched — while their files are listed in a bundle-root `not-carried.json` (relative paths + sizes under the same exclude / credential / offline rules). An update inherits the bundle's own selection when the option is omitted, refreshes the manifest, drops a tree a previous export copied when the box is unchecked again, and removes the manifest once everything travels. Import creates and registers every target directory as before, then reports `notCarried` (directories / files / bytes) with an actionable warning; the import preview shows the gap per directory plus editable per-directory target inputs (remap keys are the source paths the host already honoured).
+- **Upstream `.dshmig` single-file bundles** (upstream 0.10.11): `isZipPath` now accepts `.dshmig`, so bundle listing, preview and import treat it like a `.zip`; a *folder* that only holds `.dshmig` packs gets an actionable hint naming the candidates instead of the generic missing-manifest error.
+- **Directory-picker availability gates the browse buttons** (upstream 0.10.12): `createPickDirectory` exposes a lazily probed `available` flag (seats are read at render time, long after boot), and the five browse buttons disable themselves with a tooltip when no picker seat exists — picker errors were already surfaced by both panes.
+
+### Fixed
+
+- **The export list rendered `附加目录: undefined`**: `inventory` returned bare path strings while the client read `directory.path`. Inventory now returns `{ path }` objects, matching the preview shape.
+
+### Notes
+
+- Regression coverage: 17 new smoke assertions for carrying (default carries all, selection drops the body copy, carried flags, manifest contents + excludes, result/preview reporting, inventory objects, update inheritance + refresh + empty state key, re-carry cleanup, un-carry tree removal, import gap reporting + counts, per-directory remap, two source contracts) and 4 for `.dshmig` / picker availability — **314 smoke assertions total**, `migrate-govern.ps1 selftest` 132 items.
+- `installation-directory` guard checked against DSH 0.4.1-alpha.2 source: it lives only in `dsh-api-workspace-controller` (RPC) and the client API — the `workspaceRegistry` service this plugin uses has no guard, so no code change was needed.
+- `engines.dsh` unchanged — one build still covers DSH 0.2.x–0.4.x; re-verified on DSH **0.4.1-alpha.2**.
+
 ## 0.9.9 — 2027-01-02
 
 ### Changed

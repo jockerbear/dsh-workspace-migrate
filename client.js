@@ -25,6 +25,9 @@ window.__ModuleLoader__.load({
       packHint: '同步盘只放 1 个压缩包 + 1 行哈希，推送/拉取出错概率最小；导入时自动解压。取消勾选则输出文件夹形态。',
       largeOutside: '超大文件不进包（兼容 FAT32）',
       largeOutsideHint: '新导出时超过 4 GiB 的文件默认直接打进迁移包（ZIP64）；勾选后放包旁 .large/ 目录，适合 FAT32 U 盘或旧解压工具。增量更新沿用原包策略。',
+      carryHint: '附加目录默认全部携带文件；取消勾选则只迁移会话与路径映射，文件需自行同步（差额写入 not-carried.json 清单）。',
+      notCarriedBadge: '未携带文件',
+      notCarriedSummary: '以下目录的文件未随包携带：目标目录照常创建，内容请按清单自行同步',
       outDir: '导出位置',
       outDirHint: '留空则写到导出默认目录（见输入框提示）；导出后会记住本次填写，下次自动填入。',
       startExport: '开始导出',
@@ -140,6 +143,9 @@ window.__ModuleLoader__.load({
       packHint: 'Puts one archive plus a one-line hash on the sync drive — the smallest push/pull error surface. Import extracts it automatically. Clear to write a folder bundle instead.',
       largeOutside: 'Keep oversized files outside the bundle (FAT32)',
       largeOutsideHint: 'New exports pack files over 4 GiB into the ZIP64 bundle by default; checking stages them in a .large/ folder beside it instead. Updates keep the bundle’s own policy.',
+      carryHint: 'Extra directories carry their files by default; uncheck to migrate sessions and path mappings only (a not-carried.json list records the gap).',
+      notCarriedBadge: 'files not carried',
+      notCarriedSummary: 'Files for these directories did not travel: targets are still created — sync the contents yourself per the list',
       outDir: 'Export location',
       outDirHint: 'Empty writes to the default export directory (shown in the field); your entry is remembered and pre-filled next time.',
       startExport: 'Start export',
@@ -637,6 +643,7 @@ window.__ModuleLoader__.load({
       const [attachmentsReferenced, setAttachmentsReferenced] = useState(true)
       const [pack, setPack] = useState(true)
       const [oversizedOutside, setOversizedOutside] = useState(false)
+      const [carryMap, setCarryMap] = useState({})
       const [outDir, setOutDir] = useState('')
       const [updateTarget, setUpdateTarget] = useState('')
       const [cleanupNote, setCleanupNote] = useState(null)
@@ -677,6 +684,28 @@ window.__ModuleLoader__.load({
         setSelected(next)
       }
 
+      // 0.10.0 · per-directory carrying: main (index 0) always travels,
+      // extras default to carried; only touched workspaces are sent so an
+      // untouched export behaves exactly like the legacy carry-everything.
+      const isCarried = (id, index) => !(carryMap[id] && carryMap[id][index] === false)
+      const toggleCarry = (id, index) => {
+        const current = { ...(carryMap[id] || {}) }
+        current[index] = !isCarried(id, index)
+        setCarryMap({ ...carryMap, [id]: current })
+      }
+      const buildCarry = () => {
+        const out = {}
+        for (const workspace of workspaces) {
+          const flags = carryMap[workspace.id]
+          if (!flags) continue
+          const carried = []
+          const total = (workspace.directories || []).length
+          for (let index = 0; index < total; index += 1) if (isCarried(workspace.id, index)) carried.push(index)
+          out[workspace.id] = carried
+        }
+        return Object.keys(out).length > 0 ? out : undefined
+      }
+
       const cleanup = async () => {
         try {
           const result = await api.post('/cleanup', {})
@@ -691,6 +720,7 @@ window.__ModuleLoader__.load({
 
       const running = task && task.phase === 'running'
       const attachmentsMode = attachmentsReferenced ? 'referenced' : 'all'
+      const pickOff = pickDirectory.available === false
 
       return h(
         'div',
@@ -711,6 +741,7 @@ window.__ModuleLoader__.load({
             ),
           ),
           h('div', { style: C.hint }, t('projectsHint')),
+          h('div', { style: C.hint }, t('carryHint')),
           cleanupNote ? h('div', { style: C.hint }, cleanupNote) : null,
           workspaces.length === 0
             ? h('div', { style: C.hint }, t('empty'))
@@ -728,7 +759,13 @@ window.__ModuleLoader__.load({
                       h('div', { style: C.rowTitle, title: workspace.title }, workspace.title),
                       h('div', { style: C.mono, title: workspace.path }, workspace.path),
                       ...(workspace.directories || []).slice(1).map((directory, index) =>
-                        h('div', { key: `dir-${index}`, style: C.hint, title: directory.path }, `${t('extraDirectory')}: ${directory.path}`),
+                        h(
+                          'div',
+                          { key: `dir-${index}`, style: { display: 'flex', alignItems: 'center', gap: 6 }, title: directory.path },
+                          h(Checkbox, { checked: isCarried(workspace.id, index + 1), onChange: () => toggleCarry(workspace.id, index + 1) }),
+                          h('span', { style: C.hint }, `${t('extraDirectory')}: ${directory.path}`),
+                          isCarried(workspace.id, index + 1) ? null : h('span', { style: C.badge }, t('notCarriedBadge')),
+                        ),
                       ),
                     ),
                     h('span', { style: C.badge }, `${workspace.sessionIds.length} ${t('sessionCount')}`),
@@ -761,7 +798,16 @@ window.__ModuleLoader__.load({
                 onChange: (event) => setOutDir(event.target.value),
                 spellCheck: false,
               }),
-              h('button', { style: C.button, onClick: chooseOutDir }, t('chooseRoot')),
+              h(
+                'button',
+                {
+                  style: pickOff ? { ...C.button, opacity: 0.5 } : C.button,
+                  disabled: pickOff,
+                  title: pickOff ? t('pickerUnavailable') : undefined,
+                  onClick: chooseOutDir,
+                },
+                t('chooseRoot'),
+              ),
             ),
             h('div', { style: C.hint }, t('outDirHint')),
           ),
@@ -782,6 +828,7 @@ window.__ModuleLoader__.load({
                     attachmentsMode,
                     pack,
                     oversizedOutside,
+                    carryDirectories: buildCarry(),
                     outDir: outDir.trim() || null,
                   }),
               },
@@ -893,6 +940,7 @@ window.__ModuleLoader__.load({
         }
         return picked.value || null
       }
+      const pickOff = pickDirectory.available === false
 
       const undo = async (payload) => {
         if (!window.confirm(t('undoConfirm'))) return
@@ -1169,6 +1217,16 @@ window.__ModuleLoader__.load({
                     ),
                   )
                 : null,
+              Array.isArray(preview.notCarried) && preview.notCarried.length > 0
+                ? h(
+                    'div',
+                    { style: C.warn },
+                    `${t('notCarriedSummary')}：` +
+                      preview.notCarried
+                        .map((entry) => `${entry.title || entry.workspaceId}（${(entry.files || []).length} · ${fmtBytes(entry.bytes || 0)}）`)
+                        .join('；'),
+                  )
+                : null,
             )
           : null,
         preview && (preview.workspaces || []).length > 0
@@ -1194,7 +1252,9 @@ window.__ModuleLoader__.load({
                   h(
                     'button',
                     {
-                      style: C.button,
+                      style: pickOff ? { ...C.button, opacity: 0.5 } : C.button,
+                      disabled: pickOff,
+                      title: pickOff ? t('pickerUnavailable') : undefined,
                       onClick: async () => {
                         const dir = await pickDir()
                         if (dir) applyRoot(dir)
@@ -1225,8 +1285,29 @@ window.__ModuleLoader__.load({
                   ...(workspace.directories || []).slice(1).map((directory, index) =>
                     h(
                       'div',
-                      { key: `dir-${index}`, style: C.hint, title: directory.path },
-                      `${t('extraDirectory')}: ${directory.path}`,
+                      { key: `dir-${index}`, style: { display: 'flex', gap: 8, alignItems: 'center' }, title: directory.path },
+                      h('span', { style: C.hint }, `${t('extraDirectory')}: ${directory.path}`),
+                      directory.carried === false ? h('span', { style: C.badge }, t('notCarriedBadge')) : null,
+                      h('input', {
+                        style: C.input,
+                        value: remap[directory.path] ?? '',
+                        placeholder: directory.path,
+                        onChange: (event) => setRemap({ ...remap, [directory.path]: event.target.value }),
+                        spellCheck: false,
+                      }),
+                      h(
+                        'button',
+                        {
+                          style: pickOff ? { ...C.button, opacity: 0.5 } : C.button,
+                          disabled: pickOff,
+                          title: pickOff ? t('pickerUnavailable') : undefined,
+                          onClick: async () => {
+                            const picked = await pickDir()
+                            if (picked) setRemap({ ...remap, [directory.path]: picked })
+                          },
+                        },
+                        t('chooseRoot'),
+                      ),
                     ),
                   ),
                   workspace.path
@@ -1243,7 +1324,9 @@ window.__ModuleLoader__.load({
                         h(
                           'button',
                           {
-                            style: C.button,
+                            style: pickOff ? { ...C.button, opacity: 0.5 } : C.button,
+                            disabled: pickOff,
+                            title: pickOff ? t('pickerUnavailable') : undefined,
                             onClick: async () => {
                               const dir = await pickDir()
                               if (dir) setRemap({ ...remap, [workspace.path]: dir })
@@ -1347,7 +1430,9 @@ window.__ModuleLoader__.load({
                   h(
                     'button',
                     {
-                      style: C.button,
+                      style: pickOff ? { ...C.button, opacity: 0.5 } : C.button,
+                      disabled: pickOff,
+                      title: pickOff ? t('pickerUnavailable') : undefined,
                       onClick: async () => {
                         const dir = await pickDir()
                         if (dir) {
@@ -1496,7 +1581,7 @@ window.__ModuleLoader__.load({
         }
         return null
       }
-      return async () => {
+      const pick = async () => {
         try {
           const picker = remotePicker()
           if (picker) {
@@ -1516,6 +1601,27 @@ window.__ModuleLoader__.load({
           return { ok: false, error: cause instanceof Error ? cause : new Error(String(cause)) }
         }
       }
+      // 0.10.12: browse buttons read this at render time — long after boot,
+      // when the seats above are registered — so a missing seat disables
+      // them instead of failing only after the click. Probed once, lazily.
+      let availability
+      Object.defineProperty(pick, 'available', {
+        get() {
+          if (availability === undefined) {
+            try {
+              if (remotePicker()) availability = true
+              else {
+                const ui = ctx.get('uiWorkspace')
+                availability = Boolean(ui && typeof ui.pickDirectory === 'function')
+              }
+            } catch {
+              availability = false
+            }
+          }
+          return availability
+        },
+      })
+      return pick
     }
 
     return {

@@ -328,19 +328,21 @@ export function apply(ctx, config = {}) {
   function bundleWorkspaceDirectories(workspace) {
     const result = []
     const seen = new Set()
-    const add = (value, folder) => {
+    const add = (value, folder, carried) => {
       const directoryPath = String(value ?? '')
       if (!directoryPath) return
       const key = normalKey(directoryPath)
       if (seen.has(key)) return
       seen.add(key)
-      result.push({ path: directoryPath, folder: folder == null ? null : String(folder) })
+      // 0.10.0: `carried` records whether the export copied this directory's
+      // files; absent (legacy bundles) means carried, and index 0 always is.
+      result.push({ path: directoryPath, folder: folder == null ? null : String(folder), carried: carried !== false })
     }
-    add(workspace?.path, workspace?.folder)
+    add(workspace?.path, workspace?.folder, true)
     if (Array.isArray(workspace?.directories)) {
       for (const directory of workspace.directories) {
-        if (directory && typeof directory === 'object') add(directory.path, directory.folder)
-        else add(directory, null)
+        if (directory && typeof directory === 'object') add(directory.path, directory.folder, directory.carried)
+        else add(directory, null, true)
       }
     }
     return result
@@ -387,7 +389,9 @@ export function apply(ctx, config = {}) {
   // .zip on the sync drive instead of a tree of small files.
 
   function isZipPath(path) {
-    return /\.zip$/i.test(String(path ?? '').trim())
+    // 0.10.11/0.10.13: upstream's single-file bundle uses .dshmig — the same
+    // zip envelope — so listing, preview and import treat it like a .zip.
+    return /\.(zip|dshmig)$/i.test(String(path ?? '').trim())
   }
 
   /** Unique local staging dir (always on the local disk, never the sync drive). */
@@ -1092,7 +1096,9 @@ export function apply(ctx, config = {}) {
     const workspaces = ctx.workspaceRegistry.list().map((workspace) => ({
       id: workspace.id,
       path: workspaceDirectory(workspace),
-      directories: workspaceDirectories(workspace),
+      // 0.10.0: objects, not bare strings — the export list renders
+      // directory.path and now also carries a per-directory checkbox.
+      directories: workspaceDirectories(workspace).map((path) => ({ path })),
       title: workspace.title,
       createdAt: workspace.createdAt,
       sessionIds: [...workspace.sessionIds].map(String),
@@ -1141,7 +1147,19 @@ export function apply(ctx, config = {}) {
     } catch {
       // A mistyped / moved / still-syncing path is the common operator error;
       // a raw ENOENT stack line is not actionable in the UI.
-      throw new Error(`迁移包不存在或不完整（缺少 manifest.json）：${dir}`)
+      // 0.10.11: a folder that holds upstream's single-file .dshmig packs is
+      // the common misreading of "point at the package" — name the candidates.
+      let hint = ''
+      try {
+        const entries = await fsp.readdir(dir, { withFileTypes: true })
+        const packs = entries.filter((entry) => entry.isFile() && /\.dshmig$/i.test(entry.name)).map((entry) => entry.name)
+        if (packs.length > 0) {
+          hint = `；该目录包含 .dshmig 单文件包：${packs.slice(0, 3).join('、')}${packs.length > 3 ? ' 等' : ''}——请直接填它的完整路径`
+        }
+      } catch {
+        /* not a directory (or unreadable): the plain message stands */
+      }
+      throw new Error(`迁移包不存在或不完整（缺少 manifest.json）：${dir}${hint}`)
     }
     let manifest
     try {
@@ -1171,7 +1189,7 @@ export function apply(ctx, config = {}) {
         folder: typeof workspace.folder === 'string' ? workspace.folder : null,
         sessions: Array.isArray(workspace.sessionIds) ? workspace.sessionIds.length : 0,
         hasFiles: true,
-        directories: bundleWorkspaceDirectories(workspace).map((directory) => ({ path: directory.path, folder: directory.folder })),
+        directories: bundleWorkspaceDirectories(workspace).map((directory) => ({ path: directory.path, folder: directory.folder, carried: directory.carried })),
       }))
     } catch {
       workspaces = []
@@ -1193,6 +1211,13 @@ export function apply(ctx, config = {}) {
     } catch {
       plugins = []
     }
+    let notCarried = []
+    try {
+      const doc = JSON.parse(await fsp.readFile(join(dir, 'not-carried.json'), 'utf8'))
+      notCarried = Array.isArray(doc?.directories) ? doc.directories : []
+    } catch {
+      notCarried = []
+    }
     return {
       path: dir,
       createdAt: manifest.createdAt ?? null,
@@ -1201,6 +1226,7 @@ export function apply(ctx, config = {}) {
       excludes: manifest.excludes ?? [],
       sessions: Array.isArray(manifest.sessions) ? manifest.sessions.length : 0,
       workspaces: workspaces.map((workspace) => ({ ...workspace, bytes: sizes[workspace.id] ?? 0 })),
+      notCarried,
       attachments: await pathExists(join(dir, 'attachments')),
       plugins,
       largeFiles: manifest.largeFiles ?? 0,
@@ -1767,6 +1793,7 @@ export function apply(ctx, config = {}) {
       directoryPlans.set(id, plan)
     }
     const previousFolders = new Map()
+    const previousCarried = new Map()
     if (updating) {
       try {
         const previousDoc = JSON.parse(await fsp.readFile(join(dir, 'workspaces.json'), 'utf8'))
@@ -1774,12 +1801,39 @@ export function apply(ctx, config = {}) {
           if (!item || !item.id) continue
           const plan = bundleWorkspaceDirectories(item)
           plan.forEach((directory, index) => {
-            if (directory.folder) previousFolders.set(index === 0 ? String(item.id) : `${String(item.id)}::${index}`, String(directory.folder))
+            const key = index === 0 ? String(item.id) : `${String(item.id)}::${index}`
+            if (directory.folder) previousFolders.set(key, String(directory.folder))
+            previousCarried.set(key, directory.carried !== false)
           })
         }
       } catch {
         /* a missing or older document just means deterministic folder names */
       }
+    }
+    // 0.10.0 · per-directory carrying (upstream 0.10.13): the main directory
+    // always travels, extras default to carried; an explicit carryDirectories
+    // selection wins, and an update without one inherits the bundle's own
+    // flags so repeated syncs keep the operator's earlier choice.
+    const carryPlan = new Map()
+    const carryInput =
+      options.carryDirectories && typeof options.carryDirectories === 'object' && !Array.isArray(options.carryDirectories)
+        ? options.carryDirectories
+        : null
+    for (const workspace of selected) {
+      const id = String(workspace.id)
+      const plan = directoryPlans.get(id) ?? []
+      const requested = carryInput && Array.isArray(carryInput[id]) ? carryInput[id].map(Number) : null
+      const carried = new Set()
+      for (let index = 0; index < plan.length; index += 1) {
+        if (index === 0) {
+          carried.add(0)
+          continue
+        }
+        const key = `${id}::${index}`
+        const keep = requested ? requested.includes(index) : updating && previousCarried.has(key) ? previousCarried.get(key) : true
+        if (keep) carried.add(index)
+      }
+      carryPlan.set(id, carried)
     }
     const fileWarnings = []
     for (const workspace of selected) {
@@ -1796,7 +1850,11 @@ export function apply(ctx, config = {}) {
           path: plan[0]?.path ?? workspaceDirs.get(id) ?? null,
           title: workspace.title,
           folder: safeName(id),
-          directories: plan.map((directory) => ({ path: directory.path, folder: directory.folder })),
+          directories: plan.map((directory, index) => ({
+            path: directory.path,
+            folder: directory.folder,
+            carried: carryPlan.get(id)?.has(index) ?? true,
+          })),
           createdAt: workspace.createdAt ?? null,
           sessionIds: [...workspace.sessionIds].map(String).filter((id) => includedIds.has(id)),
         }
@@ -1830,6 +1888,8 @@ export function apply(ctx, config = {}) {
     const offlineSkips = new Set()
     const recordOfflineSkip = (relative) => offlineSkips.add(String(relative))
     const copyJobs = []
+    const notCarriedJobs = []
+    const notCarriedDirs = []
     for (const workspace of selected) {
       if (!options.includeFiles) break
       const plan = directoryPlans.get(String(workspace.id)) ?? []
@@ -1845,6 +1905,17 @@ export function apply(ctx, config = {}) {
       const stateKey = directoryIndex === 0 ? String(workspace.id) : `${String(workspace.id)}::${directoryIndex}`
       if (!(await pathExists(source))) {
         fileWarnings.push(`跳过不存在的项目目录：${workspace.title}（${source}）`)
+        if (isLast) task.done += 1
+        continue
+      }
+      const carriedNow = carryPlan.get(String(workspace.id))?.has(directoryIndex) ?? true
+      if (!carriedNow) {
+        // 0.10.0: left unchecked by the operator — keep the directory record
+        // (order and path mapping unchanged) but no files; an update drops a
+        // tree an earlier export copied for this directory.
+        if (updating) await retryFs(() => fsp.rm(join(dir, 'files', directory.folder), { recursive: true, force: true }), 'files-remove-not-carried')
+        filesState[stateKey] = {}
+        notCarriedJobs.push({ workspace, directory, source })
         if (isLast) task.done += 1
         continue
       }
@@ -1965,6 +2036,22 @@ export function apply(ctx, config = {}) {
           : `已复制项目文件：${workspace.title}`
       }
     }
+    // 0.10.0 · not-carried.json: one lightweight manifest per skipped
+    // directory (same exclude / credential / offline rules as packing) so the
+    // importer can name the gap and the suggested sync path.
+    for (const job of notCarriedJobs) {
+      const probe = await listOfflineFiles(job.source, excludes)
+      const listed = await walkFiles(job.source, excludes, null, probe.files, null)
+      const files = [...listed].map(([path, info]) => ({ path, size: info[0] }))
+      notCarriedDirs.push({
+        workspaceId: String(job.workspace.id),
+        title: job.workspace.title,
+        folder: job.directory.folder,
+        sourcePath: job.source,
+        files,
+        bytes: files.reduce((sum, file) => sum + file.size, 0),
+      })
+    }
     // Credential files are withheld silently nowhere: the operator must know a
     // project path contained one (they may need to move it by hand instead of
     // assuming the bundle is complete).
@@ -2027,6 +2114,16 @@ export function apply(ctx, config = {}) {
       // if any, is ignored without a manifest and self-heals on the next
       // staged export).
       await retryFs(() => fsp.rm(join(dir, 'large-files.json'), { force: true }), 'large-files-remove')
+    }
+    if (notCarriedDirs.length > 0) {
+      await retryFs(
+        () => fsp.writeFile(join(dir, 'not-carried.json'), JSON.stringify({ version: 1, directories: notCarriedDirs }, null, 2)),
+        'not-carried.json',
+      )
+    } else if (await pathExists(join(dir, 'not-carried.json'))) {
+      // Everything travels again — a stale manifest would report a gap the
+      // bundle no longer has (same rule as the large-files cleanup above).
+      await retryFs(() => fsp.rm(join(dir, 'not-carried.json'), { force: true }), 'not-carried-remove')
     }
 
     let attachmentsBytes = 0
@@ -2243,6 +2340,11 @@ export function apply(ctx, config = {}) {
       filesRemoved,
       bytesCopied,
       largeFiles: { count: largeEntries.length, dir: null },
+      notCarried: {
+        directories: notCarriedDirs.length,
+        files: notCarriedDirs.reduce((sum, entry) => sum + entry.files.length, 0),
+        bytes: notCarriedDirs.reduce((sum, entry) => sum + entry.bytes, 0),
+      },
       plugins: pluginManifest ? pluginManifest.plugins.length : 0,
       warnings: fileWarnings,
     }
@@ -3505,6 +3607,7 @@ export function apply(ctx, config = {}) {
       developerHeaderSeqCleared: 0,
       largeFilesRestored: 0,
       largeFilesMissing: [],
+      notCarried: { directories: 0, files: 0, bytes: 0 },
       pluginSetup: null,
       missingAttachments: 0,
       attachmentGaps: [],
@@ -3517,6 +3620,22 @@ export function apply(ctx, config = {}) {
       report.warnings.push(
         `迁移包边车校验有差异（${integrity.differences.length} 处），已按 skipIntegrityCheck 显式放行：${integrity.differences.slice(0, 3).join('；')}`,
       )
+    }
+    // 0.10.0: directories whose files did not travel still get created and
+    // registered (their sessions restore fine) — the report names the gap.
+    try {
+      const doc = JSON.parse(await fsp.readFile(join(dir, 'not-carried.json'), 'utf8'))
+      const dirs = Array.isArray(doc?.directories) ? doc.directories : []
+      if (dirs.length > 0) {
+        const files = dirs.reduce((sum, entry) => sum + (Array.isArray(entry.files) ? entry.files.length : 0), 0)
+        const bytes = dirs.reduce((sum, entry) => sum + (Number(entry.bytes) || 0), 0)
+        report.notCarried = { directories: dirs.length, files, bytes }
+        report.warnings.push(
+          `${dirs.length} 个目录的文件未随包携带（共 ${files} 个文件、${bytes} 字节）：目标目录已创建，但内容需按 not-carried.json 记录的路径自行同步（源：${dirs.slice(0, 2).map((entry) => entry.sourcePath).join('、')}${dirs.length > 2 ? ' 等' : ''}）。`,
+        )
+      }
+    } catch {
+      /* a bundle without the manifest simply carried everything */
     }
     const willInstallAttachments = Boolean(options.includeAttachments) && (await pathExists(join(dir, 'attachments')))
     // 0.9.4 · whether this host can read the `environment/change` event a
@@ -4273,6 +4392,10 @@ export function apply(ctx, config = {}) {
             type: 'boolean',
             description: 'Stage files over 4 GiB beside the bundle (.large/) instead of packing them (FAT32 compat). Default false — oversized files ride in the ZIP64 archive; updates inherit the bundle’s policy when omitted.',
           },
+          carryDirectories: {
+            type: 'object',
+            description: 'Per-workspace carried directory indexes for a full export ({ workspaceId: [0, 1, …] }); index 0 (main) is always carried. Omitted = carry every directory; updates inherit the bundle’s selection when omitted.',
+          },
           workspaceIds: { type: 'array', items: { type: 'string' }, description: 'Restrict the export to these workspace ids; default all.' },
         },
         additionalProperties: false,
@@ -4299,6 +4422,7 @@ export function apply(ctx, config = {}) {
             packed: { type: 'boolean' },
             zip: { type: 'object' },
             largeFiles: { type: 'object' },
+            notCarried: { type: 'object' },
             plugins: { type: 'integer' },
             warnings: { type: 'array', items: { type: 'string' } },
           },
@@ -4329,6 +4453,8 @@ export function apply(ctx, config = {}) {
           // to false would silently delete an existing plugins.json.
           includePlugins: args.includePlugins === true ? true : args.includePlugins === false ? false : undefined,
           oversizedOutside: args.oversizedOutside === true ? true : args.oversizedOutside === false ? false : undefined,
+          carryDirectories:
+            args.carryDirectories && typeof args.carryDirectories === 'object' && !Array.isArray(args.carryDirectories) ? args.carryDirectories : undefined,
           workspaceIds: Array.isArray(args.workspaceIds) ? args.workspaceIds.map(String) : undefined,
         }
         const task = startTask('export')
